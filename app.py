@@ -1014,11 +1014,12 @@ def _forecast_end_date(start_date, years):
 def calculate_marriage_transit_windows(
     natal_positions, natal_ascendant, start_date, years=5, minimum_score=3, end_date=None
 ):
-    """Score Saturn/Jupiter sign-based activations of five natal marriage factors.
+    """Score Saturn/Jupiter sign-based activations of four natal marriage factors.
 
     Each transit-planet/target pair scores +2 when transiting the target's
     natal sign, or +1 when making its Parashari whole-sign aspect to that sign.
-    The five targets are the 1st house, 7th house, 1st lord, 7th lord and Venus.
+    The four targets are the 1st house, 7th house, 1st lord and 7th lord.
+    Venus is excluded as a transit target; its Karaka bonus remains in Dasha scoring.
     """
     swe.set_sid_mode(swe.SIDM_LAHIRI)
     flags = swe.FLG_MOSEPH | swe.FLG_SIDEREAL | swe.FLG_SPEED
@@ -1027,7 +1028,7 @@ def calculate_marriage_transit_windows(
     first_lord = SIGN_LORDS[RASHIS[asc_sign]]
     seventh_lord = SIGN_LORDS[RASHIS[seventh_sign]]
 
-    required_planets = (first_lord, seventh_lord, "Venus")
+    required_planets = (first_lord, seventh_lord)
     missing = [name for name in required_planets if name not in natal_positions]
     if missing:
         raise ValueError("Natal chart is missing required planet(s): " + ", ".join(missing))
@@ -1042,10 +1043,6 @@ def calculate_marriage_transit_windows(
         {
             "key": "lord_7", "label": f"7th lord ({seventh_lord})",
             "sign_index": int(natal_positions[seventh_lord]["sign_index"]),
-        },
-        {
-            "key": "venus", "label": "Venus",
-            "sign_index": int(natal_positions["Venus"]["sign_index"]),
         },
     ]
 
@@ -1973,6 +1970,7 @@ if result:
     st.subheader("Marriage timing analysis")
     st.caption(
         "Choose whether to evaluate Saturn/Jupiter transits, Vimshottari Dasha activation, or both. "
+        "Transit targets are the D1 1st/7th houses and their lords; Venus is only a Dasha Karaka bonus. "
         "Dasha scoring includes D1 7th-house links, D9 1st/7th-house links and the Venus Karaka bonus."
     )
     method_col1, method_col2 = st.columns(2)
@@ -1980,7 +1978,7 @@ if result:
         use_transits = st.checkbox(
             "Use Saturn/Jupiter transit scoring", value=True,
             key="marriage_use_transits",
-            help="Scores Saturn and Jupiter over/aspecting the five D1 marriage factors.",
+            help="Scores Saturn and Jupiter over/aspecting the D1 1st house, 7th house, 1st lord and 7th lord. Venus is not a transit target.",
         )
     with method_col2:
         use_dasha = st.checkbox(
@@ -2179,7 +2177,7 @@ if result:
                 st.markdown("""**1. D1 Saturn/Jupiter transit score**
 - +2 when Saturn or Jupiter occupies the same Rashi as a D1 target.
 - +1 when it aspects the target Rashi by Parashari Graha Drishti.
-- Targets: D1 1st house, 7th house, 1st lord, 7th lord and Venus.
+- Targets: D1 1st house, 7th house, 1st lord and 7th lord. Venus is excluded from transit scoring.
 
 **2. D1 7th-house score for each running Dasha lord (MD, AD and PD separately)**
 - +2 for occupying the D1 7th-house Rashi.
