@@ -1378,6 +1378,7 @@ def correlate_transit_windows_with_dasha(
             d9_score = 0
             venus_bonus = 0
             rahu_bonus = 0
+            moon_bonus = 0
             for level, lord in (
                 ("Mahadasha", dasha_period["mahadasha"]),
                 ("Antardasha", dasha_period["antardasha"]),
@@ -1386,10 +1387,12 @@ def correlate_transit_windows_with_dasha(
                 d9_result = score_dasha_lord_in_d9(lord, d9_positions, d9_ascendant)
                 d1_dasha_score += d1_result["score"]
                 d9_score += d9_result["score"]
-                lord_venus_bonus = 2 if lord == "Venus" else 0
-                lord_rahu_bonus = 2 if lord == "Rahu" else 0
+                lord_venus_bonus = 1 if lord == "Venus" else 0
+                lord_rahu_bonus = 1 if lord == "Rahu" else 0
+                lord_moon_bonus = 1 if lord == "Moon" else 0
                 venus_bonus += lord_venus_bonus
                 rahu_bonus += lord_rahu_bonus
+                moon_bonus += lord_moon_bonus
                 level_results.append({
                     "level": level,
                     "lord": lord,
@@ -1399,10 +1402,11 @@ def correlate_transit_windows_with_dasha(
                     "d9_details": d9_result["details"],
                     "venus_bonus": lord_venus_bonus,
                     "rahu_bonus": lord_rahu_bonus,
+                    "moon_bonus": lord_moon_bonus,
                 })
 
             transit_score = int(transit_window["score"])
-            total_score = transit_score + d1_dasha_score + d9_score + venus_bonus + rahu_bonus
+            total_score = transit_score + d1_dasha_score + d9_score + venus_bonus + rahu_bonus + moon_bonus
             end_inclusive = segment_end - timedelta(microseconds=1)
             correlated.append({
                 "start_datetime": segment_start,
@@ -1416,6 +1420,7 @@ def correlate_transit_windows_with_dasha(
                 "d9_score": d9_score,
                 "venus_bonus": venus_bonus,
                 "rahu_bonus": rahu_bonus,
+                "moon_bonus": moon_bonus,
                 "total_score": total_score,
                 "transit_signs": transit_window["transit_signs"],
                 "activations": transit_window["activations"],
@@ -1960,8 +1965,8 @@ if result:
     st.subheader("Marriage timing analysis")
     st.caption(
         "Choose whether to evaluate Saturn/Jupiter transits, Vimshottari Dasha activation, or both. "
-        "Transit targets are the D1 1st/7th houses and their lords; Venus and Rahu are Dasha Karaka bonuses only. "
-        "Dasha scoring includes D1 7th-house links, D9 1st/7th-house links and Venus/Rahu bonuses."
+        "Transit targets are the D1 1st/7th houses and their lords; Venus, Rahu and Moon are Dasha Karaka bonuses only. "
+        "Dasha scoring includes D1 7th-house links, D9 1st/7th-house links and Venus/Rahu/Moon bonuses."
     )
     method_col1, method_col2 = st.columns(2)
     with method_col1:
@@ -1974,7 +1979,7 @@ if result:
         use_dasha = st.checkbox(
             "Use Vimshottari Dasha scoring", value=True,
             key="marriage_use_dasha",
-            help="Scores only Mahadasha and Antardasha lords using D1 7th-house links, D9 1st/7th-house links and Venus/Rahu Karaka bonuses; only MD and AD are considered.",
+            help="Scores only Mahadasha and Antardasha lords using D1 7th-house links, D9 1st/7th-house links and Venus/Rahu/Moon Karaka bonuses; only MD and AD are considered.",
         )
     analysis_mode = "both" if use_transits and use_dasha else "transit" if use_transits else "dasha" if use_dasha else "none"
 
@@ -2068,7 +2073,7 @@ if result:
                             "start_date": window["start_date"], "end_date": window["end_date"],
                             "mahadasha": "—", "antardasha": "—",
                             "transit_score": int(window["score"]), "d1_dasha_score": 0,
-                            "d9_score": 0, "venus_bonus": 0, "rahu_bonus": 0, "total_score": int(window["score"]),
+                            "d9_score": 0, "venus_bonus": 0, "rahu_bonus": 0, "moon_bonus": 0, "total_score": int(window["score"]),
                             "transit_signs": window.get("transit_signs", {}),
                             "activations": window.get("activations", []), "dasha_level_scores": [],
                         })
@@ -2115,13 +2120,14 @@ if result:
                 st.info("No transit windows reached the selected minimum score, so no combined periods were found. Lower the minimum score or extend the date range.")
         else:
             best = correlated_windows[0]
-            metric_cols = st.columns(6)
+            metric_cols = st.columns(7)
             metric_cols[0].metric("Best score", str(best["total_score"]))
             metric_cols[1].metric("Transit points", str(best["transit_score"]) if active_mode in ("transit", "both") else "Not used")
             metric_cols[2].metric("D1 Dasha points", str(best["d1_dasha_score"]) if active_mode in ("dasha", "both") else "Not used")
             metric_cols[3].metric("D9 Dasha points", str(best["d9_score"]) if active_mode in ("dasha", "both") else "Not used")
             metric_cols[4].metric("Venus bonus", str(best["venus_bonus"]) if active_mode in ("dasha", "both") else "Not used")
             metric_cols[5].metric("Rahu bonus", str(best["rahu_bonus"]) if active_mode in ("dasha", "both") else "Not used")
+            metric_cols[6].metric("Moon bonus", str(best["moon_bonus"]) if active_mode in ("dasha", "both") else "Not used")
 
             display_rows = []
             for rank, window in enumerate(correlated_windows[:40], start=1):
@@ -2140,6 +2146,7 @@ if result:
                     f"({'; '.join(item['d9_details'])})"
                     + (f"; Venus +{item['venus_bonus']}" if item["venus_bonus"] else "")
                     + (f"; Rahu +{item['rahu_bonus']}" if item["rahu_bonus"] else "")
+                    + (f"; Moon +{item['moon_bonus']}" if item["moon_bonus"] else "")
                     for item in window["dasha_level_scores"]
                 )
                 display_rows.append({
@@ -2153,6 +2160,7 @@ if result:
                     "D9 Dasha": window["d9_score"],
                     "Venus bonus": window["venus_bonus"],
                     "Rahu bonus": window["rahu_bonus"],
+                    "Moon bonus": window["moon_bonus"],
                     "Combined": window["total_score"],
                     "D1 Dasha breakdown": d1_text,
                     "D9 Dasha breakdown": d9_text,
@@ -2183,11 +2191,12 @@ if result:
 - +1 for aspecting the D9 1st/7th house or the sign occupied by either lord.
 
 **4. Dasha Karaka bonuses**
-- Venus: +2 when Venus is the Mahadasha lord and +2 when Venus is the Antardasha lord.
-- Rahu: +2 when Rahu is the Mahadasha lord and +2 when Rahu is the Antardasha lord.
-- If either planet is both MD and AD lord, that planet contributes +4.
+- Venus: +1 when Venus is the Mahadasha lord and +1 when Venus is the Antardasha lord.
+- Rahu: +1 when Rahu is the Mahadasha lord and +1 when Rahu is the Antardasha lord.
+- Moon: +1 when Moon is the Mahadasha lord and +1 when Moon is the Antardasha lord.
+- If any of these planets is both MD and AD lord, that planet contributes +2.
 
-**Combined score in Both mode = D1 transit points + D1 7th-house Dasha points + D9 points for MD/AD + Venus bonus + Rahu bonus.** Each matching Dasha interval is split at Antardasha boundaries only. Pratyantardasha is not calculated or considered. In Transit-only mode, only transit points are used. In Dasha-only mode, only D1/D9 Dasha points and Venus/Rahu Dasha bonuses are used.
+**Combined score in Both mode = D1 transit points + D1 7th-house Dasha points + D9 points for MD/AD + Venus bonus + Rahu bonus + Moon bonus.** Each matching Dasha interval is split at Antardasha boundaries only. Pratyantardasha is not calculated or considered. In Transit-only mode, only transit points are used. In Dasha-only mode, only D1/D9 Dasha points and the Venus/Rahu/Moon Dasha bonuses are used.
 """)
         st.warning(
             "This is a rule-based astrological screening score, not a statistical probability or a guarantee "
