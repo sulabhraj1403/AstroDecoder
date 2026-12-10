@@ -1981,6 +1981,8 @@ if result:
         selected_range = st.date_input(
             "Marriage analysis date range",
             value=(india_today, default_end),
+            min_value=date(1800, 1, 1),
+            max_value=date(2200, 12, 31),
             key="marriage_transit_date_range",
             help="Choose any start and end dates. AstroDecoder scans every day in this inclusive range and correlates transit windows with Vimshottari MD/AD/PD periods.",
         )
