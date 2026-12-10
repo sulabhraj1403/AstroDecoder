@@ -2379,6 +2379,7 @@ if result:
         st.session_state.pop("single_planet_prediction", None)
         st.session_state.pop("single_planet_prediction_error", None)
         st.session_state.pop("marriage_transit_result", None)
+        st.session_state.pop("marriage_ai_window_result", None)
         st.session_state["planet_prediction_chart_signature"] = chart_signature
 
     st.divider()
@@ -2643,6 +2644,54 @@ if result:
                 "bonuses rank first. In Dasha-only mode, these Dasha points determine the ranking."
             )
             st.dataframe(display_rows, use_container_width=True, hide_index=True)
+
+            ai_analysis_signature = json.dumps({
+                "chart": chart_signature,
+                "start": transit_result["start_date"].isoformat(),
+                "end": transit_result["end_date"].isoformat(),
+                "mode": active_mode,
+            }, sort_keys=True)
+
+            if active_mode == "both":
+                st.markdown("#### AI synthesis — approximate marriage period")
+                st.caption(
+                    "Groq reviews the Dasha-first screening and the later Saturn/Jupiter "
+                    "transit confirmation to identify a coherent period of approximately 6–12 months."
+                )
+                if st.button(
+                    "Ask Groq AI for a 6–12 month marriage window",
+                    type="primary",
+                    use_container_width=True,
+                    key="ask_groq_marriage_window",
+                    disabled=not correlated_windows,
+                ):
+                    groq_key = get_ai_api_key("GROQ_API_KEY")
+                    if not groq_key:
+                        st.error("Add GROQ_API_KEY in Streamlit Cloud Secrets to use this AI synthesis.")
+                    else:
+                        try:
+                            prompt = build_ai_marriage_window_prompt(
+                                result, correlated_windows,
+                                transit_result["start_date"], transit_result["end_date"],
+                            )
+                            with st.spinner("Groq is synthesizing the Dasha and transit evidence..."):
+                                ai_text = _call_openai_compatible_ai("Groq", groq_key, prompt)
+                            st.session_state["marriage_ai_window_result"] = {
+                                "signature": ai_analysis_signature,
+                                "text": ai_text,
+                            }
+                        except RuntimeError as exc:
+                            st.error(f"Groq marriage-window synthesis failed: {exc}")
+
+                ai_result = st.session_state.get("marriage_ai_window_result")
+                if ai_result and ai_result.get("signature") == ai_analysis_signature:
+                    st.markdown(ai_result["text"])
+            else:
+                st.caption(
+                    "The Groq 6–12 month synthesis button is available when both Dasha "
+                    "and transit analysis are selected."
+                )
+
             if len(correlated_windows) > 40:
                 st.caption(
                     f"Showing the 40 highest combined-score periods out of {len(correlated_windows)} matching periods."
