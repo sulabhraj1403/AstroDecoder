@@ -1372,11 +1372,29 @@ def score_dasha_lord_in_d1(dasha_lord, d1_positions, d1_ascendant):
     return {"planet": dasha_lord, "score": score, "details": details}
 
 
+def natal_nakshatra_lord_for_planet(planet, d1_positions):
+    """Return the natal Nakshatra, Pada and Vimshottari lord of a planet."""
+    chart_key = _dasha_planet_key(planet)
+    placement = d1_positions.get(chart_key)
+    if not placement or "longitude" not in placement:
+        return None
+    longitude = float(placement["longitude"]) % 360.0
+    nakshatra_span = 360.0 / 27.0
+    nakshatra_position = longitude / nakshatra_span
+    nakshatra_index = min(26, int(nakshatra_position))
+    fraction = nakshatra_position - nakshatra_index
+    return {
+        "nakshatra": NAKSHATRAS[nakshatra_index],
+        "pada": min(4, int(fraction * 4) + 1),
+        "lord": VIMSHOTTARI_SEQUENCE[nakshatra_index % 9],
+    }
+
+
 def correlate_transit_windows_with_dasha(
     transit_windows, dasha_timeline, d1_positions, d1_ascendant,
     d9_positions, d9_ascendant
 ):
-    """Split windows at Pratyantardasha boundaries and score MD, AD and PD."""
+    """Split windows at PD boundaries and score MD/AD/PD plus their natal Nakshatra lords."""
     correlated = []
     for transit_window in transit_windows:
         transit_start = datetime.combine(transit_window["start_date"], time.min)
@@ -1389,17 +1407,21 @@ def correlate_transit_windows_with_dasha(
             if segment_start >= segment_end:
                 continue
 
+            active_levels = [
+                ("Mahadasha", dasha_period["mahadasha"]),
+                ("Antardasha", dasha_period["antardasha"]),
+                ("Pratyantardasha", dasha_period["pratyantardasha"]),
+            ]
+            active_lords = {lord for _, lord in active_levels}
             level_results = []
             d1_dasha_score = 0
             d9_score = 0
             venus_bonus = 0
             rahu_bonus = 0
             moon_bonus = 0
-            for level, lord in (
-                ("Mahadasha", dasha_period["mahadasha"]),
-                ("Antardasha", dasha_period["antardasha"]),
-                ("Pratyantardasha", dasha_period["pratyantardasha"]),
-            ):
+
+            # Score the three running Vimshottari lords in their respective levels.
+            for level, lord in active_levels:
                 d1_result = score_dasha_lord_in_d1(lord, d1_positions, d1_ascendant)
                 d9_result = score_dasha_lord_in_d9(lord, d9_positions, d9_ascendant)
                 d1_dasha_score += d1_result["score"]
@@ -1410,6 +1432,7 @@ def correlate_transit_windows_with_dasha(
                 venus_bonus += lord_venus_bonus
                 rahu_bonus += lord_rahu_bonus
                 moon_bonus += lord_moon_bonus
+                nak_info = natal_nakshatra_lord_for_planet(lord, d1_positions)
                 level_results.append({
                     "level": level,
                     "lord": lord,
@@ -1420,10 +1443,68 @@ def correlate_transit_windows_with_dasha(
                     "venus_bonus": lord_venus_bonus,
                     "rahu_bonus": lord_rahu_bonus,
                     "moon_bonus": lord_moon_bonus,
+                    "natal_nakshatra": nak_info["nakshatra"] if nak_info else "Unavailable",
+                    "natal_nakshatra_pada": nak_info["pada"] if nak_info else None,
+                    "natal_nakshatra_lord": nak_info["lord"] if nak_info else "Unavailable",
+                })
+
+            # Group repeated Nakshatra lords. Each distinct Nakshatra lord is
+            # evaluated once; if it is already the active MD/AD/PD lord, its
+            # placement has already been scored at that running Dasha level.
+            nakshatra_groups = {}
+            for level, planet in active_levels:
+                nak_info = natal_nakshatra_lord_for_planet(planet, d1_positions)
+                if not nak_info:
+                    continue
+                nak_lord = nak_info["lord"]
+                group = nakshatra_groups.setdefault(nak_lord, {
+                    "nakshatra_lord": nak_lord,
+                    "sources": [],
+                    "nakshatras": [],
+                })
+                group["sources"].append(f"{level} {planet}")
+                group["nakshatras"].append(
+                    f"{planet}: {nak_info['nakshatra']} Pada {nak_info['pada']}"
+                )
+
+            d1_nakshatra_score = 0
+            d9_nakshatra_score = 0
+            nakshatra_lord_results = []
+            for nak_lord, group in nakshatra_groups.items():
+                active_as = [level for level, active_lord in active_levels if active_lord == nak_lord]
+                if active_as:
+                    n_d1_score = 0
+                    n_d1_details = [f"already scored as active {', '.join(active_as)} lord"]
+                    n_d9_score = 0
+                    n_d9_details = [f"already scored as active {', '.join(active_as)} lord"]
+                    counted_separately = False
+                else:
+                    n_d1 = score_dasha_lord_in_d1(nak_lord, d1_positions, d1_ascendant)
+                    n_d9 = score_dasha_lord_in_d9(nak_lord, d9_positions, d9_ascendant)
+                    n_d1_score, n_d1_details = n_d1["score"], n_d1["details"]
+                    n_d9_score, n_d9_details = n_d9["score"], n_d9["details"]
+                    d1_nakshatra_score += n_d1_score
+                    d9_nakshatra_score += n_d9_score
+                    counted_separately = True
+                nakshatra_lord_results.append({
+                    "nakshatra_lord": nak_lord,
+                    "sources": group["sources"],
+                    "nakshatras": group["nakshatras"],
+                    "active_as": active_as,
+                    "counted_separately": counted_separately,
+                    "d1_score": n_d1_score,
+                    "d1_details": n_d1_details,
+                    "d9_score": n_d9_score,
+                    "d9_details": n_d9_details,
                 })
 
             transit_score = int(transit_window["score"])
-            total_score = transit_score + d1_dasha_score + d9_score + venus_bonus + rahu_bonus + moon_bonus
+            dasha_activation_score = (
+                d1_dasha_score + d9_score
+                + d1_nakshatra_score + d9_nakshatra_score
+                + venus_bonus + rahu_bonus + moon_bonus
+            )
+            total_score = transit_score + dasha_activation_score
             end_inclusive = segment_end - timedelta(microseconds=1)
             correlated.append({
                 "start_datetime": segment_start,
@@ -1436,27 +1517,24 @@ def correlate_transit_windows_with_dasha(
                 "transit_score": transit_score,
                 "d1_dasha_score": d1_dasha_score,
                 "d9_score": d9_score,
+                "d1_nakshatra_score": d1_nakshatra_score,
+                "d9_nakshatra_score": d9_nakshatra_score,
+                "nakshatra_lord_results": nakshatra_lord_results,
                 "venus_bonus": venus_bonus,
                 "rahu_bonus": rahu_bonus,
                 "moon_bonus": moon_bonus,
+                "dasha_activation_score": dasha_activation_score,
                 "total_score": total_score,
                 "transit_signs": transit_window["transit_signs"],
                 "activations": transit_window["activations"],
                 "dasha_level_scores": level_results,
             })
 
-    # Rank lexicographically: transit activation is the primary criterion.
-    # Dasha activation (D1 + D9 + Venus/Rahu/Moon bonuses for MD/AD/PD) breaks transit-score ties.
-    # In Dasha-only mode all transit scores are zero, so Dasha points determine rank.
+    # Transit score always ranks first. All D1/D9 Dasha and Nakshatra-lord
+    # activations, plus Karaka bonuses, are the tie-breaker.
     correlated.sort(key=lambda item: (
         -item["transit_score"],
-        -(
-            item["d1_dasha_score"]
-            + item["d9_score"]
-            + item["venus_bonus"]
-            + item["rahu_bonus"]
-            + item["moon_bonus"]
-        ),
+        -item["dasha_activation_score"],
         item["start_datetime"],
     ))
     return correlated
@@ -2121,7 +2199,7 @@ if result:
                             "start_date": window["start_date"], "end_date": window["end_date"],
                             "mahadasha": "—", "antardasha": "—", "pratyantardasha": "—",
                             "transit_score": int(window["score"]), "d1_dasha_score": 0,
-                            "d9_score": 0, "venus_bonus": 0, "rahu_bonus": 0, "moon_bonus": 0, "total_score": int(window["score"]),
+                            "d9_score": 0, "d1_nakshatra_score": 0, "d9_nakshatra_score": 0, "nakshatra_lord_results": [], "venus_bonus": 0, "rahu_bonus": 0, "moon_bonus": 0, "dasha_activation_score": 0, "total_score": int(window["score"]),
                             "transit_signs": window.get("transit_signs", {}),
                             "activations": window.get("activations", []), "dasha_level_scores": [],
                         })
@@ -2168,14 +2246,16 @@ if result:
                 st.info("No transit windows reached the selected minimum score, so no combined periods were found. Lower the minimum score or extend the date range.")
         else:
             best = correlated_windows[0]
-            metric_cols = st.columns(7)
+            metric_cols = st.columns(9)
             metric_cols[0].metric("Best score", str(best["total_score"]))
             metric_cols[1].metric("Transit points", str(best["transit_score"]) if active_mode in ("transit", "both") else "Not used")
             metric_cols[2].metric("D1 Dasha points", str(best["d1_dasha_score"]) if active_mode in ("dasha", "both") else "Not used")
             metric_cols[3].metric("D9 Dasha points", str(best["d9_score"]) if active_mode in ("dasha", "both") else "Not used")
-            metric_cols[4].metric("Venus bonus", str(best["venus_bonus"]) if active_mode in ("dasha", "both") else "Not used")
-            metric_cols[5].metric("Rahu bonus", str(best["rahu_bonus"]) if active_mode in ("dasha", "both") else "Not used")
-            metric_cols[6].metric("Moon bonus", str(best["moon_bonus"]) if active_mode in ("dasha", "both") else "Not used")
+            metric_cols[4].metric("D1 Nakshatra-lord points", str(best["d1_nakshatra_score"]) if active_mode in ("dasha", "both") else "Not used")
+            metric_cols[5].metric("D9 Nakshatra-lord points", str(best["d9_nakshatra_score"]) if active_mode in ("dasha", "both") else "Not used")
+            metric_cols[6].metric("Venus bonus", str(best["venus_bonus"]) if active_mode in ("dasha", "both") else "Not used")
+            metric_cols[7].metric("Rahu bonus", str(best["rahu_bonus"]) if active_mode in ("dasha", "both") else "Not used")
+            metric_cols[8].metric("Moon bonus", str(best["moon_bonus"]) if active_mode in ("dasha", "both") else "Not used")
 
             display_rows = []
             for rank, window in enumerate(correlated_windows[:40], start=1):
@@ -2197,6 +2277,13 @@ if result:
                     + (f"; Moon +{item['moon_bonus']}" if item["moon_bonus"] else "")
                     for item in window["dasha_level_scores"]
                 )
+                nakshatra_text = " | ".join(
+                    f"{', '.join(item['sources'])} → {item['nakshatra_lord']} "
+                    f"(for {', '.join(item['nakshatras'])}): "
+                    f"D1 +{item['d1_score']}, D9 +{item['d9_score']}; "
+                    + (f"already active as {', '.join(item['active_as'])}" if item["active_as"] else "scored separately")
+                    for item in window["nakshatra_lord_results"]
+                )
                 display_rows.append({
                     "Rank": rank,
                     "From": window["start_datetime"].strftime("%d %b %Y %H:%M"),
@@ -2207,6 +2294,9 @@ if result:
                     "Transit": window["transit_score"],
                     "D1 Dasha": window["d1_dasha_score"],
                     "D9 Dasha": window["d9_score"],
+                    "D1 Nakshatra lord": window["d1_nakshatra_score"],
+                    "D9 Nakshatra lord": window["d9_nakshatra_score"],
+                    "Nakshatra lord links": nakshatra_text,
                     "Venus bonus": window["venus_bonus"],
                     "Rahu bonus": window["rahu_bonus"],
                     "Moon bonus": window["moon_bonus"],
@@ -2217,8 +2307,8 @@ if result:
                 })
             st.caption(
                 "Ranking priority: highest transit score first; when transit scores tie, "
-                "higher D1/D9 Dasha activation plus Karaka bonuses ranks first. "
-                "In Dasha-only mode, Dasha points determine the ranking."
+                "higher D1/D9 Dasha activation, natal Nakshatra-lord activation and Karaka "
+                "bonuses rank first. In Dasha-only mode, these Dasha points determine the ranking."
             )
             st.dataframe(display_rows, use_container_width=True, hide_index=True)
             if len(correlated_windows) > 40:
@@ -2250,7 +2340,13 @@ if result:
 - Moon: +1 when Moon is the Mahadasha, Antardasha or Pratyantardasha lord.
 - Each matching level is counted separately. For example, Venus as MD and PD lord contributes +2.
 
-**Combined score in Both mode = D1 transit points + D1 7th-house Dasha points + D9 points for MD/AD/PD + Venus bonus + Rahu bonus + Moon bonus.** Each matching Dasha interval is split at Pratyantardasha boundaries. In Transit-only mode, only transit points are used. In Dasha-only mode, only D1/D9 Dasha points and the Venus/Rahu/Moon Dasha bonuses are used.
+**5. Natal Nakshatra-lord activation for each running MD, AD and PD lord**
+- AstroDecoder identifies the natal D1 Nakshatra and its Vimshottari lord for each active Dasha planet.
+- The Nakshatra lord receives the same D1 7th-house and D9 1st/7th-house activation scoring as a running Dasha lord.
+- If that Nakshatra lord is already the active MD, AD or PD lord, it is not double-counted; its existing active-Dasha score is shown instead.
+- Repeated references to the same Nakshatra lord within one period are grouped and scored once.
+
+**Combined score in Both mode = D1 transit points + D1/D9 scores for active MD/AD/PD lords + D1/D9 Nakshatra-lord scores + Venus/Rahu/Moon Dasha bonuses.** Transit points remain the primary ranking criterion; Dasha activation points break ties. In Transit-only mode, only transit points are used. In Dasha-only mode, the Dasha activation components determine ranking.
 """)
         st.warning(
             "This is a rule-based astrological screening score, not a statistical probability or a guarantee "
