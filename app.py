@@ -1713,7 +1713,7 @@ def correlate_transit_windows_with_dasha(transit_windows, scored_dasha_periods):
 
 
 def build_ai_marriage_window_prompt(chart, ranked_periods, start_date, end_date):
-    """Prepare only calculated Dasha/transit evidence for Groq's 6–12 month synthesis."""
+    """Send every ranked Dasha/transit overlap to Groq in table-rank order."""
     d1_lines = [
         f"{planet}: {p['sign']} (D1 house {p['house']})"
         for planet, p in chart["positions"].items()
@@ -1722,58 +1722,113 @@ def build_ai_marriage_window_prompt(chart, ranked_periods, start_date, end_date)
         f"{planet}: {p['sign']} (D9 house {p['house']})"
         for planet, p in chart["d9_positions"].items()
     ]
+
+    # Preserve every row and its full scoring breakdown. The list is already
+    # ordered by Dasha activation first and transit score as the tie-breaker.
     evidence = []
-    for index, item in enumerate(ranked_periods[:12], start=1):
-        dasha_summary = (
-            f"MD {item['mahadasha']} / AD {item['antardasha']} / "
-            f"PD {item.get('pratyantardasha', '—')}"
-        )
-        nakshatra_lords = []
+    for rank, item in enumerate(ranked_periods, start=1):
+        dasha_level_data = []
+        for level in item.get("dasha_level_scores", []):
+            dasha_level_data.append({
+                "level": level.get("level"),
+                "lord": level.get("lord"),
+                "D1_score": level.get("d1_score"),
+                "D1_reasons": level.get("d1_details", []),
+                "D9_score": level.get("d9_score"),
+                "D9_reasons": level.get("d9_details", []),
+                "natal_Nakshatra": level.get("natal_nakshatra"),
+                "natal_Nakshatra_pada": level.get("natal_nakshatra_pada"),
+                "natal_Nakshatra_lord": level.get("natal_nakshatra_lord"),
+                "Venus_bonus": level.get("venus_bonus", 0),
+                "Rahu_bonus": level.get("rahu_bonus", 0),
+                "Moon_bonus": level.get("moon_bonus", 0),
+            })
+
+        nakshatra_lord_data = []
         for nk in item.get("nakshatra_lord_results", []):
-            nakshatra_lords.append(
-                f"{nk['nakshatra_lord']} from {', '.join(nk['sources'])} "
-                f"(D1 {nk['d1_score']}, D9 {nk['d9_score']})"
-            )
-        activations = [
-            f"{a['planet']} {a['method']} {a['target']} (+{a['points']})"
-            for a in item.get("activations", [])[:5]
+            nakshatra_lord_data.append({
+                "lord": nk.get("nakshatra_lord"),
+                "sources": nk.get("sources", []),
+                "natal_Nakshatras": nk.get("nakshatras", []),
+                "already_active_as": nk.get("active_as", []),
+                "counted_separately": nk.get("counted_separately"),
+                "D1_score": nk.get("d1_score"),
+                "D1_reasons": nk.get("d1_details", []),
+                "D9_score": nk.get("d9_score"),
+                "D9_reasons": nk.get("d9_details", []),
+            })
+
+        transit_activations = [
+            {
+                "planet": activation.get("planet"),
+                "method": activation.get("method"),
+                "target": activation.get("target"),
+                "target_sign": activation.get("target_sign"),
+                "points": activation.get("points"),
+            }
+            for activation in item.get("activations", [])
         ]
-        evidence.append(
-            f"{index}. {item['start_date'].isoformat()} to {item['end_date'].isoformat()}; "
-            f"{dasha_summary}; transit={item['transit_score']}; "
-            f"D1-Dasha={item['d1_dasha_score']}; D9-Dasha={item['d9_score']}; "
-            f"D1-Nakshatra={item['d1_nakshatra_score']}; "
-            f"D9-Nakshatra={item['d9_nakshatra_score']}; "
-            f"Karaka bonuses Venus={item['venus_bonus']}, Rahu={item['rahu_bonus']}, "
-            f"Moon={item['moon_bonus']}; Dasha total={item['dasha_activation_score']}; "
-            f"transit activations={'; '.join(activations) or 'none'}; "
-            f"Nakshatra-lord links={'; '.join(nakshatra_lords) or 'none'}."
-        )
+
+        evidence.append({
+            "table_rank": rank,
+            "from": item["start_datetime"].isoformat(timespec="minutes"),
+            "to": item["end_datetime"].isoformat(timespec="minutes"),
+            "Mahadasha": item.get("mahadasha"),
+            "Antardasha": item.get("antardasha"),
+            "Pratyantardasha": item.get("pratyantardasha"),
+            "scores": {
+                "Dasha_activation_primary": item.get("dasha_activation_score", 0),
+                "D1_active_Dasha": item.get("d1_dasha_score", 0),
+                "D9_active_Dasha": item.get("d9_score", 0),
+                "D1_Nakshatra_lords": item.get("d1_nakshatra_score", 0),
+                "D9_Nakshatra_lords": item.get("d9_nakshatra_score", 0),
+                "Venus_bonus": item.get("venus_bonus", 0),
+                "Rahu_bonus": item.get("rahu_bonus", 0),
+                "Moon_bonus": item.get("moon_bonus", 0),
+                "Transit_tie_breaker": item.get("transit_score", 0),
+                "Arithmetic_total_reference_only": item.get("total_score", 0),
+            },
+            "active_Dasha_lord_details": dasha_level_data,
+            "natal_Nakshatra_lord_details": nakshatra_lord_data,
+            "transiting_signs": item.get("transit_signs", {}),
+            "all_transit_activations": transit_activations,
+        })
 
     return "\n".join([
         "You are the synthesis layer for AstroDecoder's Vedic marriage-timing screening.",
         "The program has already calculated all astronomical positions, Vimshottari periods,",
         "natal Nakshatra lords, D1/D9 links, Saturn/Jupiter transit activations and scores.",
         "Do NOT recalculate any placements, dates, dashas, aspects or scores.",
+        "COMPLETE DATASET: all matching ranked rows are included below. There is no top-12",
+        "or top-40 cutoff in the data sent to you. Examine EVERY row, including lower-ranked rows.",
+        "The rows are supplied in the same order as the combined results table.",
+        "PRIMARY PRIORITY: table rank and Dasha activation score. Rank 1 is the strongest",
+        "Dasha result. Dasha activation score is the primary ranking criterion; Saturn/Jupiter",
+        "transit score is ONLY a tie-breaker when Dasha activation scores are equal.",
+        "Do NOT let the arithmetic total score override this priority.",
+        "Give the highest-ranked rows the greatest weight, but inspect all rows for a",
+        "coherent 6–12 month sequence, continuity, supporting overlaps and conflicting evidence.",
+        "Do not ignore a lower-ranked row when it materially improves or weakens the continuity",
+        "of a proposed period. Explain when lower-ranked evidence changes the interpretation.",
         "The analysis was performed in two stages: FIRST score Vimshottari MD/AD/PD and",
         "the natal Nakshatra lords of those active Dasha planets; SECOND check Saturn and",
-        "Jupiter transit activation only after the Dasha screening. The ranking prioritizes",
-        "Dasha activation score first; Saturn/Jupiter transit score is used only to break ties.",
-        "Use the transit evidence to refine the timing when Dasha scores are equal.",
-        "TASK: From the available evidence, identify ONE approximate continuous period of",
+        "Jupiter transit activation only after the Dasha screening.",
+        f"Number of complete ranked rows supplied: {len(evidence)}.",
+        "TASK: From the complete dataset, identify ONE approximate continuous period of",
         "about 6 to 12 months within the selected date range when marriage appears most",
-        "supported by the combined methods. Prefer a period where promising Dasha activation",
-        "and supportive transit activation overlap or occur in a coherent sequence.",
-        "Do not simply pick the single highest-scoring short Pratyantardasha segment if a",
-        "broader 6–12 month window has better combined continuity. Do not extend outside",
-        "the selected dates. If the evidence does not support a credible 6–12 month window,",
-        "say so clearly and give the closest supported interval instead.",
-        "Explain the Mahadasha, Antardasha and Pratyantardasha, relevant Nakshatra lords,",
-        "Saturn/Jupiter transit targets and why the timing overlaps. Mention conflicting",
-        "or weak factors too. Do not state a statistical probability or guarantee marriage.",
+        "supported by the combined methods. Prefer a period supported by the highest-ranked",
+        "Dasha factors and then corroborated by Saturn/Jupiter transit activation.",
+        "Do not simply select one short Pratyantardasha segment if the full dataset supports",
+        "a broader 6–12 month window with stronger continuity. Do not extend outside the",
+        "selected dates. If no credible 6–12 month window is supported, say so and give the",
+        "closest supported interval instead.",
+        "Explain Mahadasha, Antardasha, Pratyantardasha, natal Nakshatra lords, D1/D9 links,",
+        "all relevant Saturn/Jupiter transit targets and why the timing overlaps. Mention",
+        "conflicting or weak factors. Do not state a statistical probability or guarantee marriage.",
         "Give the result in clear English with: (1) proposed start and end dates,",
-        "(2) a concise explanation, (3) strongest supporting periods/factors, and",
-        "(4) limitations and confidence as strong/moderate/limited relative astrological support.",
+        "(2) concise reasoning based on the highest-ranked rows, (3) how the remaining rows",
+        "support or conflict with that period, and (4) limitations and confidence as",
+        "strong/moderate/limited relative astrological support.",
         f"Selected date range: {start_date.isoformat()} to {end_date.isoformat()}.",
         f"Native: {chart.get('name') or 'Unnamed'}.",
         f"Birth data: {chart['birth_local'].isoformat()} at {chart['place']}.",
@@ -1781,10 +1836,9 @@ def build_ai_marriage_window_prompt(chart, ranked_periods, start_date, end_date)
         f"D9 Ascendant: {chart['d9_ascendant']['sign']}.",
         "D1 placements: " + "; ".join(d1_lines),
         "D9 placements: " + "; ".join(d9_lines),
-        "TOP RANKED CALCULATED WINDOWS:",
-        "\n".join(evidence),
+        "ALL RANKED COMBINED TABLE ROWS (JSONL, in priority order):",
+        "\n".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) for row in evidence),
     ])
-
 
 def draw_north_indian_chart(positions, ascendant, chart_title="D1\nRASHI"):
     """Draw a North Indian chart with the planet degrees inside each cell."""
@@ -2703,8 +2757,9 @@ if result:
             if active_mode == "both":
                 st.markdown("#### AI synthesis — approximate marriage period")
                 st.caption(
-                    "Groq reviews the Dasha-first screening and the later Saturn/Jupiter "
-                    "transit confirmation to identify a coherent period of approximately 6–12 months."
+                    f"Groq receives and reviews all {len(correlated_windows)} matching ranked periods, "
+                    "not just the first 40 shown in the table. It gives the highest rows priority "
+                    "using Dasha activation first and transit points only as a tie-breaker."
                 )
                 if st.button(
                     "Ask Groq AI for a 6–12 month marriage window",
