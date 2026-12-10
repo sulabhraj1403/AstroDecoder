@@ -50,7 +50,7 @@ _saved_birth_component_dir = Path(__file__).resolve().parent / "astrodecoder_sav
 _saved_birth_component_dir.mkdir(parents=True, exist_ok=True)
 _saved_birth_component_html = _saved_birth_component_dir / "index.html"
 if not _saved_birth_component_html.exists():
-    _saved_birth_component_html.write_text('<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<style>\n  body { margin:0; font-family:Arial,sans-serif; color:#26384a; }\n  .wrap { background:#fffdf8; border:1px solid #e6e0d4; border-radius:12px; padding:12px; }\n  .heading { font-weight:700; margin:0 0 10px; }\n  .entry { display:flex; align-items:center; gap:10px; border:1px solid #e6e0d4; border-radius:8px; padding:9px; margin:7px 0; }\n  .details { flex:1; min-width:0; font-size:13px; line-height:1.45; }\n  .muted { color:#687582; font-size:12px; }\n  button { border:0; border-radius:6px; padding:8px 12px; cursor:pointer; font-weight:600; }\n  .primary { background:#26384a; color:white; }\n  .danger { background:#eeeae2; color:#554b40; }\n  .empty { color:#687582; font-size:13px; margin:4px 0; }\n  #status { font-size:12px; margin-left:9px; color:#526b53; }\n</style>\n</head>\n<body>\n<div id="root"></div>\n<script>\n(() => {\n  const STORAGE_KEY = \'astrodecoder_birth_profiles_v2\';\n  const LEGACY_KEY = \'astrodecoder_saved_charts_v1\';\n  const root = document.getElementById(\'root\');\n  let currentArgs = {};\n\n  function post(type, extra = {}) {\n    window.parent.postMessage({isStreamlitMessage: true, type, ...extra}, \'*\');\n  }\n  function setValue(value) {\n    post(\'streamlit:setComponentValue\', {value, dataType: \'json\'});\n  }\n  function setHeight(height) {\n    post(\'streamlit:setFrameHeight\', {height});\n  }\n  function readProfiles() {\n    try {\n      const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || \'[]\');\n      return Array.isArray(value) ? value : [];\n    } catch (e) { return []; }\n  }\n  function writeProfiles(items) {\n    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));\n  }\n  function esc(value) {\n    return String(value == null ? \'\' : value).replace(/[&<>"\']/g, ch =>\n      ({\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\',"\'":\'&#39;\'}[ch]));\n  }\n  function validProfile(p) {\n    return p && p.birth_date && p.birth_time && p.place &&\n      Number.isFinite(Number(p.latitude)) && Number.isFinite(Number(p.longitude)) && p.timezone_name;\n  }\n  function profileKey(p) {\n    return [p.name, p.birth_date, p.birth_time, p.place, p.latitude, p.longitude, p.timezone_name].join(\'|\');\n  }\n  function showSelector() {\n    const items = readProfiles();\n    root.innerHTML = \'<div class="wrap"><div class="heading">Open a saved chart</div><div id="profiles"></div><div id="legacy" class="muted"></div></div>\';\n    const list = root.querySelector(\'#profiles\');\n    const legacy = root.querySelector(\'#legacy\');\n    if (!items.length) {\n      list.innerHTML = \'<p class="empty">No saved birth details in this browser yet. Calculate a chart, then save its birth details below the charts.</p>\';\n    } else {\n      list.innerHTML = items.map((p, i) =>\n        \'<div class="entry"><div class="details"><b>\' + esc(p.name || \'Unnamed chart\') + \'</b><br>\' +\n        esc(p.birth_date) + \' · \' + esc(p.birth_time) + \'<br>\' + esc(p.place) + \'</div>\' +\n        \'<button class="primary" data-open="\' + i + \'">Open</button>\' +\n        \'<button class="danger" data-delete="\' + i + \'">Delete</button></div>\'\n      ).join(\'\');\n      list.querySelectorAll(\'[data-open]\').forEach(button => button.addEventListener(\'click\', () => {\n        const profile = readProfiles()[Number(button.dataset.open)];\n        if (validProfile(profile)) {\n          setValue({action:\'open\', profile, event_id: Date.now().toString(36) + Math.random().toString(36).slice(2)});\n        }\n      }));\n      list.querySelectorAll(\'[data-delete]\').forEach(button => button.addEventListener(\'click\', () => {\n        const next = readProfiles();\n        next.splice(Number(button.dataset.delete), 1);\n        writeProfiles(next);\n        showSelector();\n      }));\n    }\n    try {\n      const old = JSON.parse(localStorage.getItem(LEGACY_KEY) || \'[]\');\n      if (Array.isArray(old) && old.length) {\n        legacy.textContent = \'Older saved chart images cannot restore birth inputs. Recalculate each chart and save its birth details again.\';\n      }\n    } catch (e) {}\n    setHeight(Math.max(90, Math.min(340, 82 + items.length * 77)));\n  }\n  function showSaver(profile) {\n    if (!validProfile(profile)) {\n      root.innerHTML = \'<div class="muted">Calculate a chart to save its birth details in this browser.</div>\';\n      setHeight(42);\n      return;\n    }\n    root.innerHTML = \'<div class="wrap"><b>Save birth details in this browser</b><p class="muted" style="margin:6px 0 10px">Only the name, date, time, birthplace, coordinates and timezone are saved. Charts are recalculated when you open a saved entry.</p><button id="save" class="primary">Save birth details</button><span id="status"></span></div>\';\n    root.querySelector(\'#save\').addEventListener(\'click\', () => {\n      const items = readProfiles();\n      const next = {...profile};\n      const signature = profileKey(next);\n      const existing = items.findIndex(item => profileKey(item) === signature);\n      if (existing >= 0) items.splice(existing, 1);\n      items.unshift(next);\n      try {\n        writeProfiles(items);\n        root.querySelector(\'#status\').textContent = \'Saved in this browser.\';\n      } catch (e) {\n        root.querySelector(\'#status\').textContent = \'Could not save. Browser storage may be disabled.\';\n      }\n      setHeight(105);\n    });\n    setHeight(105);\n  }\n  function render(args) {\n    currentArgs = args || {};\n    if (currentArgs.mode === \'save\') showSaver(currentArgs.current_profile);\n    else showSelector();\n  }\n\n  window.addEventListener(\'message\', event => {\n    const data = event.data || {};\n    if (data.type === \'streamlit:render\') render(data.args || {});\n  });\n  post(\'streamlit:componentReady\', {apiVersion: 1});\n  setHeight(100);\n})();\n</script>\n</body>\n</html>\n', encoding="utf-8")
+    _saved_birth_component_html.write_text('<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<style>\n  body { margin:0; font-family:Arial,sans-serif; color:#26384a; }\n  .wrap { background:#fffdf8; border:1px solid #e6e0d4; border-radius:12px; padding:12px; }\n  .heading { font-weight:700; margin:0 0 10px; }\n  .entry { display:flex; align-items:center; gap:10px; border:1px solid #e6e0d4; border-radius:8px; padding:9px; margin:7px 0; }\n  .details { flex:1; min-width:0; font-size:13px; line-height:1.45; }\n  .muted { color:#687582; font-size:12px; }\n  button { border:0; border-radius:6px; padding:8px 12px; cursor:pointer; font-weight:600; }\n  .primary { background:#26384a; color:white; }\n  .danger { background:#eeeae2; color:#554b40; }\n  .empty { color:#687582; font-size:13px; margin:4px 0; }\n  #status { font-size:12px; margin-left:9px; color:#526b53; }\n</style>\n</head>\n<body>\n<div id="root"></div>\n<script>\n(() => {\n  const STORAGE_KEY = \'astrodecoder_birth_profiles_v2\';\n  const LEGACY_KEY = \'astrodecoder_saved_charts_v1\';\n  const root = document.getElementById(\'root\');\n  let currentArgs = {};\n\n  function post(type, extra = {}) {\n    window.parent.postMessage({isStreamlitMessage: true, type, ...extra}, \'*\');\n  }\n  function setValue(value) {\n    post(\'streamlit:setComponentValue\', {value, dataType: \'json\'});\n  }\n  function setHeight(height) {\n    post(\'streamlit:setFrameHeight\', {height});\n  }\n  function readProfiles() {\n    try {\n      const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || \'[]\');\n      return Array.isArray(value) ? value : [];\n    } catch (e) { return []; }\n  }\n  function writeProfiles(items) {\n    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));\n  }\n  function esc(value) {\n    return String(value == null ? \'\' : value).replace(/[&<>"\']/g, ch =>\n      ({\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\',"\'":\'&#39;\'}[ch]));\n  }\n  function validProfile(p) {\n    return p && p.birth_date && p.birth_time && p.place &&\n      Number.isFinite(Number(p.latitude)) && Number.isFinite(Number(p.longitude)) && p.timezone_name;\n  }\n  function profileKey(p) {\n    return [p.name, p.birth_date, p.birth_time, p.place, p.latitude, p.longitude, p.timezone_name].join(\'|\');\n  }\n  function showSelector() {\n    const items = readProfiles();\n    root.innerHTML = \'<div class="wrap"><div class="heading">Open a saved chart</div><div id="profiles"></div><div id="legacy" class="muted"></div></div>\';\n    const list = root.querySelector(\'#profiles\');\n    const legacy = root.querySelector(\'#legacy\');\n    if (!items.length) {\n      list.innerHTML = \'<p class="empty">No saved birth details in this browser yet. Calculate a chart, then save its birth details below the charts.</p>\';\n    } else {\n      list.innerHTML = items.map((p, i) =>\n        \'<div class="entry"><div class="details"><b>\' + esc(p.name || \'Unnamed chart\') + \'</b><br>\' +\n        esc(p.birth_date) + \' · \' + esc(p.birth_time) + \'<br>\' + esc(p.place) + \'</div>\' +\n        \'<button class="primary" data-open="\' + i + \'">Open</button>\' +\n        \'<button class="danger" data-delete="\' + i + \'">Delete</button></div>\'\n      ).join(\'\');\n      list.querySelectorAll(\'[data-open]\').forEach(button => button.addEventListener(\'click\', () => {\n        const profile = readProfiles()[Number(button.dataset.open)];\n        if (validProfile(profile)) {\n          setValue({action:\'open\', profile, event_id: Date.now().toString(36) + Math.random().toString(36).slice(2)});\n        }\n      }));\n      list.querySelectorAll(\'[data-delete]\').forEach(button => button.addEventListener(\'click\', () => {\n        const next = readProfiles();\n        next.splice(Number(button.dataset.delete), 1);\n        writeProfiles(next);\n        showSelector();\n      }));\n    }\n    try {\n      const old = JSON.parse(localStorage.getItem(LEGACY_KEY) || \'[]\');\n      if (Array.isArray(old) && old.length) {\n        legacy.textContent = \'Older saved chart images cannot restore birth inputs. Recalculate each chart and save its birth details again.\';\n      }\n    } catch (e) {}\n    setHeight(Math.max(180, Math.min(1400, 130 + items.length * 88)));\n  }\n  function showSaver(profile) {\n    if (!validProfile(profile)) {\n      root.innerHTML = \'<div class="muted">Calculate a chart to save its birth details in this browser.</div>\';\n      setHeight(42);\n      return;\n    }\n    root.innerHTML = \'<div class="wrap"><b>Save birth details in this browser</b><p class="muted" style="margin:6px 0 10px">Only the name, date, time, birthplace, coordinates and timezone are saved. Charts are recalculated when you open a saved entry.</p><button id="save" class="primary">Save birth details</button><span id="status"></span></div>\';\n    root.querySelector(\'#save\').addEventListener(\'click\', () => {\n      const items = readProfiles();\n      const next = {...profile};\n      const signature = profileKey(next);\n      const existing = items.findIndex(item => profileKey(item) === signature);\n      if (existing >= 0) items.splice(existing, 1);\n      items.unshift(next);\n      try {\n        writeProfiles(items);\n        root.querySelector(\'#status\').textContent = \'Saved in this browser.\';\n      } catch (e) {\n        root.querySelector(\'#status\').textContent = \'Could not save. Browser storage may be disabled.\';\n      }\n      setHeight(105);\n    });\n    setHeight(105);\n  }\n  function render(args) {\n    currentArgs = args || {};\n    if (currentArgs.mode === \'save\') showSaver(currentArgs.current_profile);\n    else showSelector();\n  }\n\n  window.addEventListener(\'message\', event => {\n    const data = event.data || {};\n    if (data.type === \'streamlit:render\') render(data.args || {});\n  });\n  post(\'streamlit:componentReady\', {apiVersion: 1});\n  setHeight(100);\n})();\n</script>\n</body>\n</html>\n', encoding="utf-8")
 
 _saved_birth_component = components.declare_component(
     "astrodecoder_saved_birth_details",
@@ -1744,31 +1744,50 @@ st.markdown(
     unsafe_allow_html=True
 )
 
-# The browser component stores only birth details. Opening an entry sends those
-# details back to Python so AstroDecoder can refill the form and recalculate D1/D9.
-saved_open_event = _saved_birth_component(
-    mode="select", key="saved_birth_selector", default=None
+# Dedicated navigation for chart calculation and locally stored birth profiles.
+# The pending flag is applied before the radio widget is instantiated, so opening
+# a saved entry can safely return to the calculator on the next Streamlit rerun.
+if st.session_state.pop("_navigate_to_chart_calculator", False):
+    st.session_state["astrodecoder_page"] = "Chart Calculator"
+
+app_page = st.sidebar.radio(
+    "AstroDecoder",
+    ["Chart Calculator", "Stored Charts"],
+    key="astrodecoder_page",
 )
-if (isinstance(saved_open_event, dict)
-        and saved_open_event.get("action") == "open"
-        and saved_open_event.get("event_id") != st.session_state.get("last_saved_open_event")):
-    profile = saved_open_event.get("profile", {})
-    try:
-        st.session_state["person_name_input"] = str(profile.get("name") or "")
-        st.session_state["birth_date_input"] = date.fromisoformat(profile["birth_date"])
-        st.session_state["birth_time_input"] = time.fromisoformat(profile["birth_time"])
-        st.session_state["birthplace_query"] = str(profile.get("place") or "")
-        st.session_state["selected_birthplace"] = str(profile.get("place") or "")
-        st.session_state["birthplace_choice"] = None
-        st.session_state["latitude_input"] = float(profile["latitude"])
-        st.session_state["longitude_input"] = float(profile["longitude"])
-        st.session_state["timezone_input"] = str(profile["timezone_name"])
-        st.session_state["last_saved_open_event"] = saved_open_event.get("event_id")
-        st.session_state["_auto_calculate_saved_birth"] = True
-        st.session_state.pop("chart_result", None)
-        st.rerun()
-    except (KeyError, TypeError, ValueError) as exc:
-        st.error(f"This saved birth profile is incomplete or invalid: {exc}")
+
+if app_page == "Stored Charts":
+    st.markdown("### Stored Charts")
+    st.caption(
+        "Saved birth profiles on this browser. Open an entry to refill the birth "
+        "details and recalculate its D1 and D9 charts, or delete an entry you no "
+        "longer need."
+    )
+    saved_open_event = _saved_birth_component(
+        mode="select", key="stored_charts_selector", default=None
+    )
+    if (isinstance(saved_open_event, dict)
+            and saved_open_event.get("action") == "open"
+            and saved_open_event.get("event_id") != st.session_state.get("last_saved_open_event")):
+        profile = saved_open_event.get("profile", {})
+        try:
+            st.session_state["person_name_input"] = str(profile.get("name") or "")
+            st.session_state["birth_date_input"] = date.fromisoformat(profile["birth_date"])
+            st.session_state["birth_time_input"] = time.fromisoformat(profile["birth_time"])
+            st.session_state["birthplace_query"] = str(profile.get("place") or "")
+            st.session_state["selected_birthplace"] = str(profile.get("place") or "")
+            st.session_state["birthplace_choice"] = None
+            st.session_state["latitude_input"] = float(profile["latitude"])
+            st.session_state["longitude_input"] = float(profile["longitude"])
+            st.session_state["timezone_input"] = str(profile["timezone_name"])
+            st.session_state["last_saved_open_event"] = saved_open_event.get("event_id")
+            st.session_state["_auto_calculate_saved_birth"] = True
+            st.session_state.pop("chart_result", None)
+            st.session_state["_navigate_to_chart_calculator"] = True
+            st.rerun()
+        except (KeyError, TypeError, ValueError) as exc:
+            st.error(f"This saved birth profile is incomplete or invalid: {exc}")
+    st.stop()
 
 st.markdown("### Birth details")
 st.caption(
