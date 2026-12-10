@@ -1538,154 +1538,179 @@ def natal_nakshatra_lord_for_planet(planet, d1_positions):
     }
 
 
-def correlate_transit_windows_with_dasha(
-    transit_windows, dasha_timeline, d1_positions, d1_ascendant,
-    d9_positions, d9_ascendant
+def score_vimshottari_periods(
+    dasha_timeline, d1_positions, d1_ascendant, d9_positions, d9_ascendant
 ):
-    """Split windows at PD boundaries and score MD/AD/PD plus their natal Nakshatra lords."""
-    correlated = []
-    for transit_window in transit_windows:
-        transit_start = datetime.combine(transit_window["start_date"], time.min)
-        transit_end = datetime.combine(
-            transit_window["end_date"] + timedelta(days=1), time.min
+    """Stage 1: score Vimshottari MD/AD/PD periods before checking transits."""
+    scored_periods = []
+    for dasha_period in dasha_timeline.get("intervals", []):
+        active_levels = [
+            ("Mahadasha", dasha_period["mahadasha"]),
+            ("Antardasha", dasha_period["antardasha"]),
+            ("Pratyantardasha", dasha_period["pratyantardasha"]),
+        ]
+        level_results = []
+        d1_dasha_score = 0
+        d9_score = 0
+        venus_bonus = 0
+        rahu_bonus = 0
+        moon_bonus = 0
+
+        # First evaluate the three running Vimshottari lords.
+        for level, lord in active_levels:
+            d1_result = score_dasha_lord_in_d1(lord, d1_positions, d1_ascendant)
+            d9_result = score_dasha_lord_in_d9(lord, d9_positions, d9_ascendant)
+            d1_dasha_score += d1_result["score"]
+            d9_score += d9_result["score"]
+            lord_venus_bonus = 1 if lord == "Venus" else 0
+            lord_rahu_bonus = 1 if lord == "Rahu" else 0
+            lord_moon_bonus = 1 if lord == "Moon" else 0
+            venus_bonus += lord_venus_bonus
+            rahu_bonus += lord_rahu_bonus
+            moon_bonus += lord_moon_bonus
+            nak_info = natal_nakshatra_lord_for_planet(lord, d1_positions)
+            level_results.append({
+                "level": level,
+                "lord": lord,
+                "d1_score": d1_result["score"],
+                "d1_details": d1_result["details"],
+                "d9_score": d9_result["score"],
+                "d9_details": d9_result["details"],
+                "venus_bonus": lord_venus_bonus,
+                "rahu_bonus": lord_rahu_bonus,
+                "moon_bonus": lord_moon_bonus,
+                "natal_nakshatra": nak_info["nakshatra"] if nak_info else "Unavailable",
+                "natal_nakshatra_pada": nak_info["pada"] if nak_info else None,
+                "natal_nakshatra_lord": nak_info["lord"] if nak_info else "Unavailable",
+            })
+
+        # Evaluate each distinct natal Nakshatra lord once. If it is already
+        # an active MD/AD/PD lord, its placement has already been scored above.
+        nakshatra_groups = {}
+        for level, planet in active_levels:
+            nak_info = natal_nakshatra_lord_for_planet(planet, d1_positions)
+            if not nak_info:
+                continue
+            nak_lord = nak_info["lord"]
+            group = nakshatra_groups.setdefault(nak_lord, {
+                "nakshatra_lord": nak_lord,
+                "sources": [],
+                "nakshatras": [],
+            })
+            group["sources"].append(f"{level} {planet}")
+            group["nakshatras"].append(
+                f"{planet}: {nak_info['nakshatra']} Pada {nak_info['pada']}"
+            )
+
+        d1_nakshatra_score = 0
+        d9_nakshatra_score = 0
+        nakshatra_lord_results = []
+        for nak_lord, group in nakshatra_groups.items():
+            active_as = [
+                level for level, active_lord in active_levels if active_lord == nak_lord
+            ]
+            if active_as:
+                n_d1_score = 0
+                n_d1_details = [f"already scored as active {', '.join(active_as)} lord"]
+                n_d9_score = 0
+                n_d9_details = [f"already scored as active {', '.join(active_as)} lord"]
+                counted_separately = False
+            else:
+                n_d1 = score_dasha_lord_in_d1(nak_lord, d1_positions, d1_ascendant)
+                n_d9 = score_dasha_lord_in_d9(nak_lord, d9_positions, d9_ascendant)
+                n_d1_score, n_d1_details = n_d1["score"], n_d1["details"]
+                n_d9_score, n_d9_details = n_d9["score"], n_d9["details"]
+                d1_nakshatra_score += n_d1_score
+                d9_nakshatra_score += n_d9_score
+                counted_separately = True
+            nakshatra_lord_results.append({
+                "nakshatra_lord": nak_lord,
+                "sources": group["sources"],
+                "nakshatras": group["nakshatras"],
+                "active_as": active_as,
+                "counted_separately": counted_separately,
+                "d1_score": n_d1_score,
+                "d1_details": n_d1_details,
+                "d9_score": n_d9_score,
+                "d9_details": n_d9_details,
+            })
+
+        dasha_activation_score = (
+            d1_dasha_score + d9_score
+            + d1_nakshatra_score + d9_nakshatra_score
+            + venus_bonus + rahu_bonus + moon_bonus
         )
-        for dasha_period in dasha_timeline.get("intervals", []):
-            segment_start = max(transit_start, dasha_period["start"])
-            segment_end = min(transit_end, dasha_period["end"])
+        period_end_inclusive = dasha_period["end"] - timedelta(microseconds=1)
+        scored_periods.append({
+            "start_datetime": dasha_period["start"],
+            "end_datetime": period_end_inclusive,
+            "start_date": dasha_period["start"].date(),
+            "end_date": period_end_inclusive.date(),
+            "mahadasha": dasha_period["mahadasha"],
+            "antardasha": dasha_period["antardasha"],
+            "pratyantardasha": dasha_period["pratyantardasha"],
+            "transit_score": 0,
+            "d1_dasha_score": d1_dasha_score,
+            "d9_score": d9_score,
+            "d1_nakshatra_score": d1_nakshatra_score,
+            "d9_nakshatra_score": d9_nakshatra_score,
+            "nakshatra_lord_results": nakshatra_lord_results,
+            "venus_bonus": venus_bonus,
+            "rahu_bonus": rahu_bonus,
+            "moon_bonus": moon_bonus,
+            "dasha_activation_score": dasha_activation_score,
+            "total_score": dasha_activation_score,
+            "transit_signs": {},
+            "activations": [],
+            "dasha_level_scores": level_results,
+        })
+
+    # Stage-1 order is Dasha activation strength, then earliest date.
+    scored_periods.sort(key=lambda item: (
+        -item["dasha_activation_score"], item["start_datetime"]
+    ))
+    return scored_periods
+
+
+def correlate_transit_windows_with_dasha(transit_windows, scored_dasha_periods):
+    """Stage 2: check transits only after all Dasha periods have been scored."""
+    correlated = []
+    for dasha_period in scored_dasha_periods:
+        dasha_start = dasha_period["start_datetime"]
+        dasha_end_exclusive = dasha_period["end_datetime"] + timedelta(microseconds=1)
+        for transit_window in transit_windows:
+            transit_start = datetime.combine(transit_window["start_date"], time.min)
+            transit_end_exclusive = datetime.combine(
+                transit_window["end_date"] + timedelta(days=1), time.min
+            )
+            segment_start = max(dasha_start, transit_start)
+            segment_end = min(dasha_end_exclusive, transit_end_exclusive)
             if segment_start >= segment_end:
                 continue
 
-            active_levels = [
-                ("Mahadasha", dasha_period["mahadasha"]),
-                ("Antardasha", dasha_period["antardasha"]),
-                ("Pratyantardasha", dasha_period["pratyantardasha"]),
-            ]
-            active_lords = {lord for _, lord in active_levels}
-            level_results = []
-            d1_dasha_score = 0
-            d9_score = 0
-            venus_bonus = 0
-            rahu_bonus = 0
-            moon_bonus = 0
-
-            # Score the three running Vimshottari lords in their respective levels.
-            for level, lord in active_levels:
-                d1_result = score_dasha_lord_in_d1(lord, d1_positions, d1_ascendant)
-                d9_result = score_dasha_lord_in_d9(lord, d9_positions, d9_ascendant)
-                d1_dasha_score += d1_result["score"]
-                d9_score += d9_result["score"]
-                lord_venus_bonus = 1 if lord == "Venus" else 0
-                lord_rahu_bonus = 1 if lord == "Rahu" else 0
-                lord_moon_bonus = 1 if lord == "Moon" else 0
-                venus_bonus += lord_venus_bonus
-                rahu_bonus += lord_rahu_bonus
-                moon_bonus += lord_moon_bonus
-                nak_info = natal_nakshatra_lord_for_planet(lord, d1_positions)
-                level_results.append({
-                    "level": level,
-                    "lord": lord,
-                    "d1_score": d1_result["score"],
-                    "d1_details": d1_result["details"],
-                    "d9_score": d9_result["score"],
-                    "d9_details": d9_result["details"],
-                    "venus_bonus": lord_venus_bonus,
-                    "rahu_bonus": lord_rahu_bonus,
-                    "moon_bonus": lord_moon_bonus,
-                    "natal_nakshatra": nak_info["nakshatra"] if nak_info else "Unavailable",
-                    "natal_nakshatra_pada": nak_info["pada"] if nak_info else None,
-                    "natal_nakshatra_lord": nak_info["lord"] if nak_info else "Unavailable",
-                })
-
-            # Group repeated Nakshatra lords. Each distinct Nakshatra lord is
-            # evaluated once; if it is already the active MD/AD/PD lord, its
-            # placement has already been scored at that running Dasha level.
-            nakshatra_groups = {}
-            for level, planet in active_levels:
-                nak_info = natal_nakshatra_lord_for_planet(planet, d1_positions)
-                if not nak_info:
-                    continue
-                nak_lord = nak_info["lord"]
-                group = nakshatra_groups.setdefault(nak_lord, {
-                    "nakshatra_lord": nak_lord,
-                    "sources": [],
-                    "nakshatras": [],
-                })
-                group["sources"].append(f"{level} {planet}")
-                group["nakshatras"].append(
-                    f"{planet}: {nak_info['nakshatra']} Pada {nak_info['pada']}"
-                )
-
-            d1_nakshatra_score = 0
-            d9_nakshatra_score = 0
-            nakshatra_lord_results = []
-            for nak_lord, group in nakshatra_groups.items():
-                active_as = [level for level, active_lord in active_levels if active_lord == nak_lord]
-                if active_as:
-                    n_d1_score = 0
-                    n_d1_details = [f"already scored as active {', '.join(active_as)} lord"]
-                    n_d9_score = 0
-                    n_d9_details = [f"already scored as active {', '.join(active_as)} lord"]
-                    counted_separately = False
-                else:
-                    n_d1 = score_dasha_lord_in_d1(nak_lord, d1_positions, d1_ascendant)
-                    n_d9 = score_dasha_lord_in_d9(nak_lord, d9_positions, d9_ascendant)
-                    n_d1_score, n_d1_details = n_d1["score"], n_d1["details"]
-                    n_d9_score, n_d9_details = n_d9["score"], n_d9["details"]
-                    d1_nakshatra_score += n_d1_score
-                    d9_nakshatra_score += n_d9_score
-                    counted_separately = True
-                nakshatra_lord_results.append({
-                    "nakshatra_lord": nak_lord,
-                    "sources": group["sources"],
-                    "nakshatras": group["nakshatras"],
-                    "active_as": active_as,
-                    "counted_separately": counted_separately,
-                    "d1_score": n_d1_score,
-                    "d1_details": n_d1_details,
-                    "d9_score": n_d9_score,
-                    "d9_details": n_d9_details,
-                })
-
-            transit_score = int(transit_window["score"])
-            dasha_activation_score = (
-                d1_dasha_score + d9_score
-                + d1_nakshatra_score + d9_nakshatra_score
-                + venus_bonus + rahu_bonus + moon_bonus
-            )
-            total_score = transit_score + dasha_activation_score
             end_inclusive = segment_end - timedelta(microseconds=1)
-            correlated.append({
+            item = dict(dasha_period)
+            transit_score = int(transit_window["score"])
+            item.update({
                 "start_datetime": segment_start,
                 "end_datetime": end_inclusive,
                 "start_date": segment_start.date(),
                 "end_date": end_inclusive.date(),
-                "mahadasha": dasha_period["mahadasha"],
-                "antardasha": dasha_period["antardasha"],
-                "pratyantardasha": dasha_period["pratyantardasha"],
                 "transit_score": transit_score,
-                "d1_dasha_score": d1_dasha_score,
-                "d9_score": d9_score,
-                "d1_nakshatra_score": d1_nakshatra_score,
-                "d9_nakshatra_score": d9_nakshatra_score,
-                "nakshatra_lord_results": nakshatra_lord_results,
-                "venus_bonus": venus_bonus,
-                "rahu_bonus": rahu_bonus,
-                "moon_bonus": moon_bonus,
-                "dasha_activation_score": dasha_activation_score,
-                "total_score": total_score,
-                "transit_signs": transit_window["transit_signs"],
-                "activations": transit_window["activations"],
-                "dasha_level_scores": level_results,
+                "total_score": transit_score + dasha_period["dasha_activation_score"],
+                "transit_signs": transit_window.get("transit_signs", {}),
+                "activations": transit_window.get("activations", []),
             })
+            correlated.append(item)
 
-    # Transit score always ranks first. All D1/D9 Dasha and Nakshatra-lord
-    # activations, plus Karaka bonuses, are the tie-breaker.
+    # Transit score remains the primary rank; Dasha score breaks equal transit scores.
     correlated.sort(key=lambda item: (
         -item["transit_score"],
         -item["dasha_activation_score"],
         item["start_datetime"],
     ))
     return correlated
+
 
 def draw_north_indian_chart(positions, ascendant, chart_title="D1\nRASHI"):
     """Draw a North Indian chart with the planet degrees inside each cell."""
