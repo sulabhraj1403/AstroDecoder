@@ -1723,7 +1723,7 @@ def build_ai_marriage_window_prompt(chart, ranked_periods, start_date, end_date)
         for planet, p in chart["d9_positions"].items()
     ]
     evidence = []
-    for index, item in enumerate(ranked_periods[:24], start=1):
+    for index, item in enumerate(ranked_periods[:12], start=1):
         dasha_summary = (
             f"MD {item['mahadasha']} / AD {item['antardasha']} / "
             f"PD {item.get('pratyantardasha', '—')}"
@@ -1736,7 +1736,7 @@ def build_ai_marriage_window_prompt(chart, ranked_periods, start_date, end_date)
             )
         activations = [
             f"{a['planet']} {a['method']} {a['target']} (+{a['points']})"
-            for a in item.get("activations", [])[:8]
+            for a in item.get("activations", [])[:5]
         ]
         evidence.append(
             f"{index}. {item['start_date'].isoformat()} to {item['end_date'].isoformat()}; "
