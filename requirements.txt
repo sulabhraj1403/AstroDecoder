@@ -1,0 +1,7 @@
+# AstroDecoder - Streamlit Cloud dependencies
+streamlit
+pyswisseph
+matplotlib
+reportlab
+timezonefinder
+tzdata
