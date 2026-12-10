@@ -2569,6 +2569,48 @@ if result:
                     "Vimshottari at forecast start: "
                     f"{start_dasha['mahadasha']} / {start_dasha['antardasha']} / {start_dasha['pratyantardasha']}"
                 )
+        if dasha_timeline:
+            preliminary_dasha_periods = transit_result.get("scored_dasha_periods", [])
+            with st.expander("Stage 1 — Vimshottari Dasha screening (before transits)", expanded=False):
+                st.caption(
+                    "These periods are scored first using MD, AD, PD, their D1/D9 marriage links, "
+                    "and the natal Nakshatra lords of the active Dasha planets. Saturn/Jupiter "
+                    "transits have not yet been applied to this preliminary ranking."
+                )
+                dasha_rows = []
+                for rank, period in enumerate(preliminary_dasha_periods[:40], start=1):
+                    nak_links = "; ".join(
+                        f"{item['nakshatra_lord']} from {', '.join(item['sources'])} "
+                        f"(D1 {item['d1_score']}, D9 {item['d9_score']})"
+                        for item in period["nakshatra_lord_results"]
+                    )
+                    dasha_rows.append({
+                        "Dasha rank": rank,
+                        "From": period["start_datetime"].strftime("%d %b %Y"),
+                        "To": period["end_datetime"].strftime("%d %b %Y"),
+                        "Mahadasha": period["mahadasha"],
+                        "Antardasha": period["antardasha"],
+                        "Pratyantardasha": period["pratyantardasha"],
+                        "D1 Dasha": period["d1_dasha_score"],
+                        "D9 Dasha": period["d9_score"],
+                        "D1 Nakshatra": period["d1_nakshatra_score"],
+                        "D9 Nakshatra": period["d9_nakshatra_score"],
+                        "Venus": period["venus_bonus"],
+                        "Rahu": period["rahu_bonus"],
+                        "Moon": period["moon_bonus"],
+                        "Dasha total": period["dasha_activation_score"],
+                        "Nakshatra-lord links": nak_links,
+                    })
+                st.dataframe(dasha_rows, use_container_width=True, hide_index=True)
+                if len(preliminary_dasha_periods) > 40:
+                    st.caption(
+                        f"Showing the 40 highest Dasha-scored periods out of {len(preliminary_dasha_periods)}."
+                    )
+            st.caption(
+                "Stage 2: Saturn/Jupiter transit activation is now checked against the Dasha-scored "
+                "periods. Final ranking uses transit points first and Dasha activation points as the tie-breaker."
+            )
+
         if not correlated_windows:
             if active_mode == "transit":
                 st.info("No periods reached the selected minimum transit score. Lower the minimum score or extend the date range.")
