@@ -2571,7 +2571,7 @@ if result:
                 )
         if dasha_timeline:
             preliminary_dasha_periods = transit_result.get("scored_dasha_periods", [])
-            with st.expander("Stage 1 — Vimshottari Dasha screening (before transits)", expanded=False):
+            with st.expander("Stage 1 — Vimshottari Dasha screening (before transits)", expanded=True):
                 st.caption(
                     "These periods are scored first using MD, AD, PD, their D1/D9 marriage links, "
                     "and the natal Nakshatra lords of the active Dasha planets. Saturn/Jupiter "
