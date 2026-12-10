@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin:0; font-family:Arial,sans-serif; color:#26384a; }
+  .wrap { background:#fffdf8; border:1px solid #e6e0d4; border-radius:12px; padding:12px; }
+  .heading { font-weight:700; margin:0 0 10px; }
+  .entry { display:flex; align-items:center; gap:10px; border:1px solid #e6e0d4; border-radius:8px; padding:9px; margin:7px 0; }
+  .details { flex:1; min-width:0; font-size:13px; line-height:1.45; }
+  .muted { color:#687582; font-size:12px; }
+  button { border:0; border-radius:6px; padding:8px 12px; cursor:pointer; font-weight:600; }
+  .primary { background:#26384a; color:white; }
+  .danger { background:#eeeae2; color:#554b40; }
+  .empty { color:#687582; font-size:13px; margin:4px 0; }
+  #status { font-size:12px; margin-left:9px; color:#526b53; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+(() => {
+  const STORAGE_KEY = 'astrodecoder_birth_profiles_v2';
+  const LEGACY_KEY = 'astrodecoder_saved_charts_v1';
+  const root = document.getElementById('root');
+  let currentArgs = {};
+
+  function post(type, extra = {}) {
+    window.parent.postMessage({isStreamlitMessage: true, type, ...extra}, '*');
+  }
+  function setValue(value) {
+    post('streamlit:setComponentValue', {value, dataType: 'json'});
+  }
+  function setHeight(height) {
+    post('streamlit:setFrameHeight', {height});
+  }
+  function readProfiles() {
+    try {
+      const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+      return Array.isArray(value) ? value : [];
+    } catch (e) { return []; }
+  }
+  function writeProfiles(items) {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+  }
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, ch =>
+      ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+  }
+  function validProfile(p) {
+    return p && p.birth_date && p.birth_time && p.place &&
+      Number.isFinite(Number(p.latitude)) && Number.isFinite(Number(p.longitude)) && p.timezone_name;
+  }
+  function profileKey(p) {
+    return [p.name, p.birth_date, p.birth_time, p.place, p.latitude, p.longitude, p.timezone_name].join('|');
+  }
+  function showSelector() {
+    const items = readProfiles();
+    root.innerHTML = '<div class="wrap"><div class="heading">Open a saved chart</div><div id="profiles"></div><div id="legacy" class="muted"></div></div>';
+    const list = root.querySelector('#profiles');
+    const legacy = root.querySelector('#legacy');
+    if (!items.length) {
+      list.innerHTML = '<p class="empty">No saved birth details in this browser yet. Calculate a chart, then save its birth details below the charts.</p>';
+    } else {
+      list.innerHTML = items.map((p, i) =>
+        '<div class="entry"><div class="details"><b>' + esc(p.name || 'Unnamed chart') + '</b><br>' +
+        esc(p.birth_date) + ' · ' + esc(p.birth_time) + '<br>' + esc(p.place) + '</div>' +
+        '<button class="primary" data-open="' + i + '">Open</button>' +
+        '<button class="danger" data-delete="' + i + '">Delete</button></div>'
+      ).join('');
+      list.querySelectorAll('[data-open]').forEach(button => button.addEventListener('click', () => {
+        const profile = readProfiles()[Number(button.dataset.open)];
+        if (validProfile(profile)) {
+          setValue({action:'open', profile, event_id: Date.now().toString(36) + Math.random().toString(36).slice(2)});
+        }
+      }));
+      list.querySelectorAll('[data-delete]').forEach(button => button.addEventListener('click', () => {
+        const next = readProfiles();
+        next.splice(Number(button.dataset.delete), 1);
+        writeProfiles(next);
+        showSelector();
+      }));
+    }
+    try {
+      const old = JSON.parse(localStorage.getItem(LEGACY_KEY) || '[]');
+      if (Array.isArray(old) && old.length) {
+        legacy.textContent = 'Older saved chart images cannot restore birth inputs. Recalculate each chart and save its birth details again.';
+      }
+    } catch (e) {}
+    setHeight(Math.max(90, Math.min(340, 82 + items.length * 77)));
+  }
+  function showSaver(profile) {
+    if (!validProfile(profile)) {
+      root.innerHTML = '<div class="muted">Calculate a chart to save its birth details in this browser.</div>';
+      setHeight(42);
+      return;
+    }
+    root.innerHTML = '<div class="wrap"><b>Save birth details in this browser</b><p class="muted" style="margin:6px 0 10px">Only the name, date, time, birthplace, coordinates and timezone are saved. Charts are recalculated when you open a saved entry.</p><button id="save" class="primary">Save birth details</button><span id="status"></span></div>';
+    root.querySelector('#save').addEventListener('click', () => {
+      const items = readProfiles();
+      const next = {...profile};
+      const signature = profileKey(next);
+      const existing = items.findIndex(item => profileKey(item) === signature);
+      if (existing >= 0) items.splice(existing, 1);
+      items.unshift(next);
+      try {
+        writeProfiles(items);
+        root.querySelector('#status').textContent = 'Saved in this browser.';
+      } catch (e) {
+        root.querySelector('#status').textContent = 'Could not save. Browser storage may be disabled.';
+      }
+      setHeight(105);
+    });
+    setHeight(105);
+  }
+  function render(args) {
+    currentArgs = args || {};
+    if (currentArgs.mode === 'save') showSaver(currentArgs.current_profile);
+    else showSelector();
+  }
+
+  window.addEventListener('message', event => {
+    const data = event.data || {};
+    if (data.type === 'streamlit:render') render(data.args || {});
+  });
+  post('streamlit:componentReady', {apiVersion: 1});
+  setHeight(100);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1568 @@
+from __future__ import annotations
+
+from datetime import date, datetime, time, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from io import BytesIO
+from html import escape
+import json
+import os
+import random
+import re
+import urllib.parse
+import urllib.request
+import urllib.error
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+from pathlib import Path
+
+import streamlit.components.v1 as components
+
+import streamlit as st
+import swisseph as swe
+import matplotlib.pyplot as plt
+from timezonefinder import TimezoneFinder
+from matplotlib.patches import Polygon
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage
+
+
+RASHIS = [
+    "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo",
+    "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces"
+]
+PLANETS = [
+    ("Sun", swe.SUN), ("Moon", swe.MOON), ("Mars", swe.MARS),
+    ("Mercury", swe.MERCURY), ("Jupiter", swe.JUPITER),
+    ("Venus", swe.VENUS), ("Saturn", swe.SATURN),
+    ("Rahu (Mean)", swe.MEAN_NODE),
+]
+
+st.set_page_config(page_title="AstroDecoder", page_icon="☼", layout="wide")
+
+
+# Keep the saved-birth component self-contained: create its HTML asset on
+# first launch so copying app.py alone is sufficient on Windows.
+_saved_birth_component_dir = Path(__file__).resolve().parent / "astrodecoder_saved_birth_component"
+_saved_birth_component_dir.mkdir(parents=True, exist_ok=True)
+_saved_birth_component_html = _saved_birth_component_dir / "index.html"
+if not _saved_birth_component_html.exists():
+    _saved_birth_component_html.write_text('<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<style>\n  body { margin:0; font-family:Arial,sans-serif; color:#26384a; }\n  .wrap { background:#fffdf8; border:1px solid #e6e0d4; border-radius:12px; padding:12px; }\n  .heading { font-weight:700; margin:0 0 10px; }\n  .entry { display:flex; align-items:center; gap:10px; border:1px solid #e6e0d4; border-radius:8px; padding:9px; margin:7px 0; }\n  .details { flex:1; min-width:0; font-size:13px; line-height:1.45; }\n  .muted { color:#687582; font-size:12px; }\n  button { border:0; border-radius:6px; padding:8px 12px; cursor:pointer; font-weight:600; }\n  .primary { background:#26384a; color:white; }\n  .danger { background:#eeeae2; color:#554b40; }\n  .empty { color:#687582; font-size:13px; margin:4px 0; }\n  #status { font-size:12px; margin-left:9px; color:#526b53; }\n</style>\n</head>\n<body>\n<div id="root"></div>\n<script>\n(() => {\n  const STORAGE_KEY = \'astrodecoder_birth_profiles_v2\';\n  const LEGACY_KEY = \'astrodecoder_saved_charts_v1\';\n  const root = document.getElementById(\'root\');\n  let currentArgs = {};\n\n  function post(type, extra = {}) {\n    window.parent.postMessage({isStreamlitMessage: true, type, ...extra}, \'*\');\n  }\n  function setValue(value) {\n    post(\'streamlit:setComponentValue\', {value, dataType: \'json\'});\n  }\n  function setHeight(height) {\n    post(\'streamlit:setFrameHeight\', {height});\n  }\n  function readProfiles() {\n    try {\n      const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || \'[]\');\n      return Array.isArray(value) ? value : [];\n    } catch (e) { return []; }\n  }\n  function writeProfiles(items) {\n    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));\n  }\n  function esc(value) {\n    return String(value == null ? \'\' : value).replace(/[&<>"\']/g, ch =>\n      ({\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\',"\'":\'&#39;\'}[ch]));\n  }\n  function validProfile(p) {\n    return p && p.birth_date && p.birth_time && p.place &&\n      Number.isFinite(Number(p.latitude)) && Number.isFinite(Number(p.longitude)) && p.timezone_name;\n  }\n  function profileKey(p) {\n    return [p.name, p.birth_date, p.birth_time, p.place, p.latitude, p.longitude, p.timezone_name].join(\'|\');\n  }\n  function showSelector() {\n    const items = readProfiles();\n    root.innerHTML = \'<div class="wrap"><div class="heading">Open a saved chart</div><div id="profiles"></div><div id="legacy" class="muted"></div></div>\';\n    const list = root.querySelector(\'#profiles\');\n    const legacy = root.querySelector(\'#legacy\');\n    if (!items.length) {\n      list.innerHTML = \'<p class="empty">No saved birth details in this browser yet. Calculate a chart, then save its birth details below the charts.</p>\';\n    } else {\n      list.innerHTML = items.map((p, i) =>\n        \'<div class="entry"><div class="details"><b>\' + esc(p.name || \'Unnamed chart\') + \'</b><br>\' +\n        esc(p.birth_date) + \' · \' + esc(p.birth_time) + \'<br>\' + esc(p.place) + \'</div>\' +\n        \'<button class="primary" data-open="\' + i + \'">Open</button>\' +\n        \'<button class="danger" data-delete="\' + i + \'">Delete</button></div>\'\n      ).join(\'\');\n      list.querySelectorAll(\'[data-open]\').forEach(button => button.addEventListener(\'click\', () => {\n        const profile = readProfiles()[Number(button.dataset.open)];\n        if (validProfile(profile)) {\n          setValue({action:\'open\', profile, event_id: Date.now().toString(36) + Math.random().toString(36).slice(2)});\n        }\n      }));\n      list.querySelectorAll(\'[data-delete]\').forEach(button => button.addEventListener(\'click\', () => {\n        const next = readProfiles();\n        next.splice(Number(button.dataset.delete), 1);\n        writeProfiles(next);\n        showSelector();\n      }));\n    }\n    try {\n      const old = JSON.parse(localStorage.getItem(LEGACY_KEY) || \'[]\');\n      if (Array.isArray(old) && old.length) {\n        legacy.textContent = \'Older saved chart images cannot restore birth inputs. Recalculate each chart and save its birth details again.\';\n      }\n    } catch (e) {}\n    setHeight(Math.max(90, Math.min(340, 82 + items.length * 77)));\n  }\n  function showSaver(profile) {\n    if (!validProfile(profile)) {\n      root.innerHTML = \'<div class="muted">Calculate a chart to save its birth details in this browser.</div>\';\n      setHeight(42);\n      return;\n    }\n    root.innerHTML = \'<div class="wrap"><b>Save birth details in this browser</b><p class="muted" style="margin:6px 0 10px">Only the name, date, time, birthplace, coordinates and timezone are saved. Charts are recalculated when you open a saved entry.</p><button id="save" class="primary">Save birth details</button><span id="status"></span></div>\';\n    root.querySelector(\'#save\').addEventListener(\'click\', () => {\n      const items = readProfiles();\n      const next = {...profile};\n      const signature = profileKey(next);\n      const existing = items.findIndex(item => profileKey(item) === signature);\n      if (existing >= 0) items.splice(existing, 1);\n      items.unshift(next);\n      try {\n        writeProfiles(items);\n        root.querySelector(\'#status\').textContent = \'Saved in this browser.\';\n      } catch (e) {\n        root.querySelector(\'#status\').textContent = \'Could not save. Browser storage may be disabled.\';\n      }\n      setHeight(105);\n    });\n    setHeight(105);\n  }\n  function render(args) {\n    currentArgs = args || {};\n    if (currentArgs.mode === \'save\') showSaver(currentArgs.current_profile);\n    else showSelector();\n  }\n\n  window.addEventListener(\'message\', event => {\n    const data = event.data || {};\n    if (data.type === \'streamlit:render\') render(data.args || {});\n  });\n  post(\'streamlit:componentReady\', {apiVersion: 1});\n  setHeight(100);\n})();\n</script>\n</body>\n</html>\n', encoding="utf-8")
+
+_saved_birth_component = components.declare_component(
+    "astrodecoder_saved_birth_details",
+    path=str(_saved_birth_component_dir),
+)
+
+
+
+@st.cache_resource
+def get_timezone_finder():
+    return TimezoneFinder()
+
+
+def get_geoapify_api_key():
+    """Read the API key from Streamlit secrets or an environment variable."""
+    try:
+        secret_key = st.secrets.get("GEOAPIFY_API_KEY", "")
+    except Exception:
+        secret_key = ""
+    return str(secret_key or os.getenv("GEOAPIFY_API_KEY", "")).strip()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def search_places(query, api_key):
+    """Search India and Nepal with Geoapify's Address Autocomplete API."""
+    query = (query or "").strip()
+    if len(query) < 3 or not api_key:
+        return []
+
+    params = urlencode({
+        "text": query,
+        "limit": 8,
+        "lang": "en",
+        "format": "json",
+        "countrycodes": "in,np",
+        "apiKey": api_key,
+    })
+    url = "https://api.geoapify.com/v1/geocode/autocomplete?" + params
+    request = Request(url, headers={"User-Agent": "AstroDecoder/1.0"})
+    try:
+        with urlopen(request, timeout=10) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        details = exc.read().decode("utf-8", errors="replace")[:300]
+        if exc.code in (401, 403):
+            raise RuntimeError(
+                "Geoapify rejected the API key. Check GEOAPIFY_API_KEY in "
+                ".streamlit/secrets.toml."
+            ) from exc
+        if exc.code == 429:
+            raise RuntimeError(
+                "Geoapify's request limit was reached. Please try again later."
+            ) from exc
+        raise RuntimeError(
+            f"Geoapify request failed (HTTP {exc.code}): {details}"
+        ) from exc
+    except (URLError, TimeoutError) as exc:
+        raise RuntimeError(
+            "Could not connect to Geoapify. Check your internet connection."
+        ) from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise RuntimeError("Geoapify returned an unreadable response.") from exc
+
+    results = payload.get("results", [])
+    if not results and payload.get("features"):
+        results = payload["features"]
+
+    matches = []
+    seen = set()
+    finder = get_timezone_finder()
+    for result in results:
+        props = result.get("properties", result)
+        latitude = props.get("lat")
+        longitude = props.get("lon")
+        if latitude is None or longitude is None:
+            coordinates = result.get("geometry", {}).get("coordinates", [])
+            if len(coordinates) >= 2:
+                longitude, latitude = coordinates[0], coordinates[1]
+        if latitude is None or longitude is None:
+            continue
+
+        latitude, longitude = float(latitude), float(longitude)
+        name = (
+            props.get("name") or props.get("city") or props.get("village")
+            or props.get("town") or props.get("suburb")
+            or props.get("district") or props.get("county")
+        )
+        if not name:
+            name = props.get("formatted")
+        if not name:
+            continue
+
+        parts = [str(name)]
+        for part in (
+            props.get("district") or props.get("county"),
+            props.get("state"), props.get("country")
+        ):
+            if part and str(part) not in parts:
+                parts.append(str(part))
+        label = ", ".join(parts)
+        if label in seen:
+            continue
+        seen.add(label)
+
+        timezone_data = props.get("timezone") or {}
+        timezone_name = timezone_data.get("name") if isinstance(timezone_data, dict) else None
+        if not timezone_name:
+            timezone_name = finder.timezone_at(lng=longitude, lat=latitude)
+        country_code = str(
+            props.get("country_code") or props.get("countrycode") or ""
+        ).lower()
+        if not timezone_name and country_code == "in":
+            timezone_name = "Asia/Kolkata"
+        elif not timezone_name and country_code == "np":
+            timezone_name = "Asia/Kathmandu"
+
+        matches.append({
+            "label": label,
+            "latitude": latitude,
+            "longitude": longitude,
+            "timezone": timezone_name or "UTC",
+        })
+    return matches
+
+
+def clear_selected_birthplace():
+    st.session_state.pop("selected_birthplace", None)
+    st.session_state["birthplace_choice"] = None
+
+
+def apply_location_selection():
+    selected = st.session_state.get("birthplace_choice")
+    location_map = st.session_state.get("birthplace_options", {})
+    if selected and selected in location_map:
+        location = location_map[selected]
+        st.session_state["latitude_input"] = float(location["latitude"])
+        st.session_state["longitude_input"] = float(location["longitude"])
+        st.session_state["timezone_input"] = location["timezone"]
+        st.session_state["selected_birthplace"] = location["label"]
+
+def sign_name(longitude):
+    return RASHIS[int((longitude % 360.0) // 30)]
+
+
+def format_degree(longitude):
+    degree = longitude % 30.0
+    total_seconds = int(degree * 3600.0)
+    d, remainder = divmod(total_seconds, 3600)
+    m, s = divmod(remainder, 60)
+    return f"{d:02d}° {m:02d}' {s:02d}\""
+
+
+def format_chart_degree(longitude):
+    """Compact degree-and-minute label for chart cells."""
+    total_minutes = int((longitude % 30.0) * 60.0 + 0.5)
+    total_minutes = min(total_minutes, 29 * 60 + 59)
+    degrees, minutes = divmod(total_minutes, 60)
+    return f"{degrees:02d}°{minutes:02d}′"
+
+
+def navamsa_longitude(longitude):
+    """Convert a sidereal longitude to the D9 sign and degree within that sign."""
+    longitude %= 360.0
+    rashi_index = int(longitude // 30.0)
+    degree_in_rashi = longitude % 30.0
+    navamsa_span = 30.0 / 9.0
+    segment = min(8, int(degree_in_rashi / navamsa_span))
+
+    # Movable signs begin with themselves, fixed signs with the ninth sign,
+    # and dual signs with the fifth sign.
+    modality = rashi_index % 3
+    if modality == 0:
+        first_navamsa_sign = rashi_index
+    elif modality == 1:
+        first_navamsa_sign = (rashi_index + 8) % 12
+    else:
+        first_navamsa_sign = (rashi_index + 4) % 12
+
+    d9_sign_index = (first_navamsa_sign + segment) % 12
+    d9_degree = (degree_in_rashi - segment * navamsa_span) * 9.0
+    d9_degree = min(max(d9_degree, 0.0), 29.999999)
+    return d9_sign_index * 30.0 + d9_degree
+
+
+def build_d9(d1_positions, d1_ascendant):
+    """Build Navamsa placements and whole-sign houses from the D1 longitudes."""
+    d9_asc_lon = navamsa_longitude(d1_ascendant["longitude"])
+    d9_ascendant = {
+        "longitude": d9_asc_lon,
+        "sign": sign_name(d9_asc_lon),
+        "sign_index": int(d9_asc_lon // 30.0),
+        "degree": format_degree(d9_asc_lon),
+    }
+
+    d9_positions = {}
+    for planet, data in d1_positions.items():
+        d9_lon = navamsa_longitude(data["longitude"])
+        d9_positions[planet] = {
+            "longitude": d9_lon,
+            "sign": sign_name(d9_lon),
+            "sign_index": int(d9_lon // 30.0),
+            "degree": format_degree(d9_lon),
+            "retrograde": data["retrograde"],
+        }
+        d9_positions[planet]["house"] = (
+            (d9_positions[planet]["sign_index"] - d9_ascendant["sign_index"]) % 12
+        ) + 1
+    return d9_positions, d9_ascendant
+
+
+def calculate_planet(julian_day, planet_id, flags):
+    result = swe.calc_ut(julian_day, planet_id, flags)
+    values = result[0]
+    longitude = float(values[0]) % 360.0
+    speed = float(values[3]) if len(values) > 3 else 0.0
+    return longitude, speed
+
+
+
+# Classical Parashari sign lords and natural planetary relationships.
+SIGN_LORDS = {
+    "Aries": "Mars", "Taurus": "Venus", "Gemini": "Mercury",
+    "Cancer": "Moon", "Leo": "Sun", "Virgo": "Mercury",
+    "Libra": "Venus", "Scorpio": "Mars", "Sagittarius": "Jupiter",
+    "Capricorn": "Saturn", "Aquarius": "Saturn", "Pisces": "Jupiter",
+}
+NATURAL_FRIENDS = {
+    "Sun": {"Moon", "Mars", "Jupiter"},
+    "Moon": {"Sun", "Mercury"},
+    "Mars": {"Sun", "Moon", "Jupiter"},
+    "Mercury": {"Sun", "Venus"},
+    "Jupiter": {"Sun", "Moon", "Mars"},
+    "Venus": {"Mercury", "Saturn"},
+    "Saturn": {"Mercury", "Venus"},
+}
+NATURAL_ENEMIES = {
+    "Sun": {"Venus", "Saturn"},
+    "Moon": set(),
+    "Mars": {"Mercury"},
+    "Mercury": {"Moon"},
+    "Jupiter": {"Mercury", "Venus"},
+    "Venus": {"Sun", "Moon"},
+    "Saturn": {"Sun", "Moon", "Mars"},
+}
+EXALTATION = {
+    "Sun": ("Aries", 10.0), "Moon": ("Taurus", 3.0),
+    "Mars": ("Capricorn", 28.0), "Mercury": ("Virgo", 15.0),
+    "Jupiter": ("Cancer", 5.0), "Venus": ("Pisces", 27.0),
+    "Saturn": ("Libra", 20.0),
+}
+MOOLATRIKONA = {
+    "Sun": ("Leo", 0.0, 20.0),
+    "Moon": ("Taurus", 3.0, 30.0),
+    "Mars": ("Aries", 0.0, 12.0),
+    "Mercury": ("Virgo", 15.0, 20.0),
+    "Jupiter": ("Sagittarius", 0.0, 10.0),
+    "Venus": ("Libra", 0.0, 15.0),
+    "Saturn": ("Aquarius", 0.0, 20.0),
+}
+OWN_SIGNS = {
+    "Sun": {"Leo"}, "Moon": {"Cancer"}, "Mars": {"Aries", "Scorpio"},
+    "Mercury": {"Gemini", "Virgo"}, "Jupiter": {"Sagittarius", "Pisces"},
+    "Venus": {"Taurus", "Libra"}, "Saturn": {"Capricorn", "Aquarius"},
+}
+COMBUSTION_ORBS = {
+    "Moon": 12.0, "Mars": 17.0, "Mercury": 14.0,
+    "Jupiter": 11.0, "Venus": 10.0, "Saturn": 15.0,
+}
+NAKSHATRAS = [
+    "Ashwini", "Bharani", "Krittika", "Rohini", "Mrigashira", "Ardra",
+    "Punarvasu", "Pushya", "Ashlesha", "Magha", "Purva Phalguni",
+    "Uttara Phalguni", "Hasta", "Chitra", "Swati", "Vishakha",
+    "Anuradha", "Jyeshtha", "Mula", "Purva Ashadha", "Uttara Ashadha",
+    "Shravana", "Dhanishta", "Shatabhisha", "Purva Bhadrapada",
+    "Uttara Bhadrapada", "Revati",
+]
+
+
+def angular_separation(a, b):
+    return abs((a - b + 180.0) % 360.0 - 180.0)
+
+
+def nakshatra_pada(longitude):
+    span = 360.0 / 27.0
+    position = (longitude % 360.0) / span
+    index = min(26, int(position))
+    pada = min(4, int((position - index) * 4) + 1)
+    return NAKSHATRAS[index], pada
+
+
+def natural_relation(planet, other):
+    if planet not in NATURAL_FRIENDS or other not in NATURAL_FRIENDS:
+        return "Not standardized"
+    if other in NATURAL_FRIENDS[planet]:
+        return "Friend"
+    if other in NATURAL_ENEMIES[planet]:
+        return "Enemy"
+    return "Neutral"
+
+
+def temporary_relation(planet_sign_index, other_sign_index):
+    # BPHS 3.56: 2nd, 3rd, 4th, 10th, 11th and 12th are temporary friends.
+    distance = (other_sign_index - planet_sign_index) % 12 + 1
+    return "Friend" if distance in {2, 3, 4, 10, 11, 12} else "Enemy"
+
+
+def compound_relation(natural, temporary):
+    pair = (natural, temporary)
+    mapping = {
+        ("Friend", "Friend"): "Great friend",
+        ("Friend", "Enemy"): "Neutral",
+        ("Neutral", "Friend"): "Friend",
+        ("Neutral", "Enemy"): "Enemy",
+        ("Enemy", "Friend"): "Neutral",
+        ("Enemy", "Enemy"): "Great enemy",
+    }
+    return mapping.get(pair, "Not assigned")
+
+
+def planetary_dignity(planet, longitude):
+    if planet not in EXALTATION:
+        return "Not assigned in BPHS 7-graha dignity scheme"
+    sign = sign_name(longitude)
+    degree = longitude % 30.0
+    exalt_sign, exalt_degree = EXALTATION[planet]
+    debilitated_sign = RASHIS[(RASHIS.index(exalt_sign) + 6) % 12]
+    if sign == exalt_sign and abs(degree - exalt_degree) < (1.0 / 60.0):
+        return "Deep exaltation point"
+    if sign == exalt_sign:
+        return "Exalted sign"
+    if sign == debilitated_sign and abs(degree - exalt_degree) < (1.0 / 60.0):
+        return "Deep debilitation point"
+    if sign == debilitated_sign:
+        return "Debilitated sign"
+    mt_sign, mt_start, mt_end = MOOLATRIKONA[planet]
+    if sign == mt_sign and mt_start <= degree < mt_end:
+        return "Moolatrikona"
+    if sign in OWN_SIGNS[planet]:
+        return "Own sign"
+    lord = SIGN_LORDS[sign]
+    relation = natural_relation(planet, lord)
+    return {"Friend": "Friend's sign", "Neutral": "Neutral sign",
+            "Enemy": "Enemy's sign"}[relation]
+
+
+def enrich_planetary_details(positions):
+    sun_longitude = positions["Sun"]["longitude"]
+    details = {}
+    for planet, data in positions.items():
+        sign = data["sign"]
+        lord = SIGN_LORDS[sign]
+        natural = natural_relation(planet, lord)
+        temp = temporary_relation(data["sign_index"],
+                                  positions[lord]["sign_index"]) if lord in positions else "N/A"
+        compound = compound_relation(natural, temp)
+        if planet in COMBUSTION_ORBS:
+            separation = angular_separation(data["longitude"], sun_longitude)
+            orb = COMBUSTION_ORBS[planet]
+            # Parashari's specific retrograde allowances for Mercury and Venus.
+            if planet == "Mercury" and data["retrograde"] == "Yes":
+                orb = 12.0
+            elif planet == "Venus" and data["retrograde"] == "Yes":
+                orb = 8.0
+            combust = separation < orb
+            combust_text = f"{'Yes' if combust else 'No'} ({separation:.2f}° / {orb:.0f}°)"
+        else:
+            separation = None
+            combust_text = "N/A (node)"
+        nak, pada = nakshatra_pada(data["longitude"])
+        details[planet] = {
+            "nakshatra": nak, "pada": pada,
+            "speed": data.get("speed", 0.0),
+            "combust": combust_text,
+            "solar_separation": separation,
+            "dignity": planetary_dignity(planet, data["longitude"]),
+            "sign_lord": lord,
+            "natural_relation": natural,
+            "temporary_relation": temp,
+            "compound_relation": compound,
+        }
+    return details
+
+
+
+# AI APIs: Groq is tried first; OpenRouter's free-model router is the fallback.
+# AstroDecoder remains responsible for all astronomical calculations.
+def get_ai_api_key(secret_name):
+    try:
+        key = st.secrets.get(secret_name, "")
+    except Exception:
+        key = ""
+    return str(key or os.getenv(secret_name, "")).strip()
+
+
+PARASHARI_SIGNIFICATIONS = {
+    "Sun": "soul, vitality, authority, father, government, status, confidence",
+    "Moon": "mind, emotions, mother, nourishment, public, fluids, comfort",
+    "Mars": "courage, initiative, siblings, land, property, technical ability, conflict",
+    "Mercury": "intellect, speech, learning, writing, trade, analysis, communication",
+    "Jupiter": "wisdom, education, children, teachers, dharma, wealth, counsel",
+    "Venus": "relationships, marriage, pleasure, vehicles, comforts, arts, agreements",
+    "Saturn": "work, service, discipline, delay, responsibility, labour, longevity",
+    "Rahu (Mean)": "ambition, amplification, unconventional paths, foreign or unfamiliar matters",
+    "Ketu": "detachment, separation, investigation, spiritualization, unusual insight",
+}
+HOUSE_SIGNIFICATIONS = {
+    1: "body, temperament, health, identity, life direction",
+    2: "family, speech, stored wealth, food, values",
+    3: "courage, effort, skills, communication, younger siblings",
+    4: "mother, home, property, education, inner contentment, vehicles",
+    5: "children, intelligence, learning, creativity, mantra, purva punya",
+    6: "debts, disease, disputes, service, competition, obstacles",
+    7: "marriage, spouse, partnerships, agreements, public dealings",
+    8: "longevity, vulnerability, transformation, inheritance, research, hidden matters",
+    9: "dharma, fortune, father, guru, higher learning, pilgrimage",
+    10: "career, karma, profession, authority, reputation, actions",
+    11: "gains, income, fulfilment of desires, networks, elder siblings",
+    12: "expenditure, loss, sleep, isolation, foreign residence, liberation",
+}
+SIGN_THEMES = {
+    "Aries": "initiative, independence, speed, competition, pioneering action",
+    "Taurus": "stability, resources, preservation, values, material security",
+    "Gemini": "communication, curiosity, versatility, analysis, exchange",
+    "Cancer": "nurturing, protection, sensitivity, belonging, emotional response",
+    "Leo": "leadership, visibility, creativity, authority, self-expression",
+    "Virgo": "analysis, service, precision, health, practical problem-solving",
+    "Libra": "balance, negotiation, relationships, fairness, commerce",
+    "Scorpio": "depth, secrecy, intensity, resilience, investigation",
+    "Sagittarius": "principles, learning, expansion, philosophy, guidance",
+    "Capricorn": "structure, responsibility, persistence, institutions, achievement",
+    "Aquarius": "systems, communities, innovation, collective concerns, reform",
+    "Pisces": "imagination, compassion, faith, surrender, transcendence",
+}
+
+
+def build_ai_synthesis_prompt(chart):
+    """Build a compact prompt using placements already calculated by AstroDecoder."""
+    lines = [
+        "Interpret these already-calculated Parashari D1 placements. Do not recalculate.",
+        f"Ascendant: {chart['ascendant']['sign']}.",
+        "For each of the nine grahas, write exactly ONE concise sentence combining "
+        "its natural significations, occupied house, and occupied rashi. Mention "
+        "dignity or retrogression only when relevant and supplied. Then give a "
+        "two-sentence overall pattern. Use plain, accessible English.",
+        "Do not invent aspects, conjunctions, yogas, divisional placements, dasha results, "
+        "functional beneficence, or specific life events. Avoid deterministic predictions.",
+        "Placements and relevant meanings:",
+    ]
+    for planet, p in chart["positions"].items():
+        house, sign = p["house"], p["sign"]
+        dignity = planetary_dignity(planet, p["longitude"])
+        # build_d1 stores motion as the strings "Yes" / "No". Do not use
+        # bool(value): bool("No") is True in Python and falsely marks every
+        # planet retrograde. Accept both strings and booleans for compatibility.
+        retro_value = p.get("retrograde", False)
+        is_retrograde = (
+            retro_value is True
+            or (isinstance(retro_value, str) and retro_value.strip().lower()
+                in {"yes", "true", "retrograde"})
+        )
+        retro = "retrograde" if is_retrograde else "direct"
+        lines.append(
+            f"{planet}: {sign}, house {house}, {retro}, dignity {dignity}; "
+            f"planet meanings: {PARASHARI_SIGNIFICATIONS.get(planet, '')}; "
+            f"house meanings: {HOUSE_SIGNIFICATIONS.get(house, '')}; "
+            f"sign themes: {SIGN_THEMES.get(sign, '')}."
+        )
+    lines.append("Format: one heading and one sentence per graha, then **Overall pattern**.")
+    return "\n".join(lines)
+
+
+def _call_openai_compatible_ai(provider, api_key, prompt):
+    """Call an OpenAI-compatible provider and return a useful diagnostic on failure."""
+    if provider == "Groq":
+        endpoint = "https://api.groq.com/openai/v1/chat/completions"
+        model = "openai/gpt-oss-120b"
+        headers = {"Authorization": f"Bearer {api_key}"}
+    else:
+        endpoint = "https://openrouter.ai/api/v1/chat/completions"
+        model = "openrouter/free"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "HTTP-Referer": "https://astrodecoder.local",
+            "X-Title": "AstroDecoder",
+        }
+
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.25,
+        # A larger completion budget reduces the chance that a reasoning model
+        # spends the entire allowance before producing its visible answer.
+        "max_tokens": 1800,
+        "stream": False,
+    }
+    request = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            **headers,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "AstroDecoder/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=35) as response:
+            raw_body = response.read().decode("utf-8", errors="replace")
+            data = json.loads(raw_body)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:1000]
+        try:
+            parsed = json.loads(detail)
+            err = parsed.get("error", {})
+            detail = err.get("message") or err.get("type") or detail
+        except Exception:
+            pass
+        raise RuntimeError(f"{provider} HTTP {exc.code}: {detail}") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise RuntimeError(f"{provider} connection failed: {exc}") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise RuntimeError(f"{provider} returned invalid JSON: {exc}") from exc
+
+    api_error = data.get("error") if isinstance(data, dict) else None
+    if api_error:
+        if isinstance(api_error, dict):
+            message = api_error.get("message") or str(api_error)
+            code = api_error.get("code")
+            raise RuntimeError(f"{provider} API error{f' {code}' if code else ''}: {message}")
+        raise RuntimeError(f"{provider} API error: {api_error}")
+
+    choices = data.get("choices") or []
+    if not choices:
+        raise RuntimeError(
+            f"{provider} returned no choices. Response fields: {', '.join(data.keys())}."
+        )
+
+    choice = choices[0] or {}
+    choice_error = choice.get("error")
+    if choice_error:
+        if isinstance(choice_error, dict):
+            raise RuntimeError(
+                f"{provider} model error: {choice_error.get('message') or choice_error}"
+            )
+        raise RuntimeError(f"{provider} model error: {choice_error}")
+
+    message = choice.get("message") or {}
+    answer = message.get("content")
+    if isinstance(answer, list):
+        answer = "\n".join(
+            part.get("text", "") for part in answer if isinstance(part, dict)
+        )
+    answer = str(answer or "").strip()
+    if not answer:
+        finish_reason = choice.get("finish_reason", "unknown")
+        served_model = data.get("model", model)
+        usage = data.get("usage") or {}
+        completion_tokens = usage.get("completion_tokens", "unknown")
+        raise RuntimeError(
+            f"{provider} returned no visible text (model: {served_model}; "
+            f"finish reason: {finish_reason}; completion tokens: {completion_tokens}). "
+            "Try again or check the provider's model availability."
+        )
+    return answer
+
+
+def build_single_planet_prompt(chart, planet):
+    """Create a concise, isolated 3-4 sentence reading for one D1 placement."""
+    p = chart["positions"][planet]
+    house, sign = int(p["house"]), p["sign"]
+    dignity = planetary_dignity(planet, p["longitude"])
+    retro_value = p.get("retrograde", False)
+    is_retrograde = (
+        retro_value is True
+        or (isinstance(retro_value, str) and retro_value.strip().lower()
+            in {"yes", "true", "retrograde"})
+    )
+    motion = "retrograde" if is_retrograde else "direct"
+    return "\n".join([
+        "You are interpreting exactly one Vedic astrology D1 placement in clear, simple everyday English.",
+        "Follow this method: house first (the specific area of life and event), sign second (the environment and style in which it operates), planet third (the actor who delivers the result). Blend all three into one coherent interpretation; do not write separate generic descriptions.",
+        "Write EXACTLY 3 or 4 concise sentences, about 60-85 words total. Make the statements concrete and meaningful, not vague. Describe how this planet's own natural significations act within the stated house, and how the sign changes the way those matters unfold.",
+        "Interpret ONLY this planet and its own placement. Do not mention or infer other planets, conjunctions, aspects, yogas, dashas, divisional charts, lordships, or the chart as a whole. Do not recalculate placements, invent events, or guarantee outcomes.",
+        f"Planet (the actor): {planet}.",
+        f"House (area of life): {house} — {HOUSE_SIGNIFICATIONS.get(house, '')}.",
+        f"Sign (environment and style): {sign} — {SIGN_THEMES.get(sign, '')}.",
+        f"Planet's natural significations: {PARASHARI_SIGNIFICATIONS.get(planet, '')}.",
+        f"Condition: {motion}; dignity: {dignity}.",
+        "Mention motion or dignity only if it materially changes this specific interpretation. Do not automatically call a planet retrograde.",
+        "Return only the 3-4 sentence interpretation. No heading, bullet points, introduction, conclusion, remedies, or advice.",
+    ])
+
+
+BOOK_FILE = Path(__file__).resolve().parent / "Astroiitians" / "Aries_Rashi_Chakra_Vidhanam.txt"
+BOOK_LABEL = "Rashi Chakra Vidhanam — AstroIITians"
+
+
+@st.cache_data(show_spinner=False)
+def load_astrology_book():
+    """Load the bundled plain-text book once; no images or external sources."""
+    if not BOOK_FILE.exists():
+        raise RuntimeError(f"Book file not found: {BOOK_FILE}. Keep the Astroiitians folder beside app.py.")
+    raw = BOOK_FILE.read_text(encoding="utf-8", errors="replace")
+    if len(raw.strip()) < 1000:
+        raise RuntimeError("The bundled astrology book appears empty or incomplete.")
+    # Enforce a hard chunk limit. Some source paragraphs are extremely long;
+    # the previous paragraph-only splitter could therefore create huge prompts.
+    paragraphs = [x.strip() for x in re.split(r"\n\s*\n", raw) if x.strip()]
+    chunks = []
+    buffer = ""
+    chunk_chars = 1400
+    for para in paragraphs:
+        # Hard-split oversized paragraphs before adding them to the buffer.
+        pieces = [para[i:i + chunk_chars] for i in range(0, len(para), chunk_chars)]
+        for piece in pieces:
+            candidate = (buffer + "\n\n" + piece).strip() if buffer else piece
+            if len(candidate) > chunk_chars and buffer:
+                chunks.append(buffer)
+                buffer = piece
+            else:
+                buffer = candidate
+    if buffer:
+        chunks.append(buffer)
+    return raw, chunks
+
+
+def retrieve_book_passages(planet, house, sign, limit=4):
+    """Retrieve the exact sign chapter first, then that planet's subsection within it.
+
+    The book is organised sign-by-sign, with a dedicated subsection for each
+    graha in that rashi. Do not rank unrelated chunks globally: that can mix
+    the same planet from the wrong sign into the prediction.
+    """
+    raw, _ = load_astrology_book()
+    sign_names = [
+        "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo",
+        "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces",
+    ]
+    sign_aliases = {
+        "Aries": ["Aries", "Mesha"], "Taurus": ["Taurus", "Vrishabha"],
+        "Gemini": ["Gemini", "Mithuna"], "Cancer": ["Cancer", "Karka"],
+        "Leo": ["Leo", "Simha"], "Virgo": ["Virgo", "Kanya"],
+        "Libra": ["Libra", "Tula"], "Scorpio": ["Scorpio", "Vrishchika"],
+        "Sagittarius": ["Sagittarius", "Dhanu"], "Capricorn": ["Capricorn", "Makara"],
+        "Aquarius": ["Aquarius", "Kumbha"], "Pisces": ["Pisces", "Meena"],
+    }
+    planet_names = {
+        "Sun": "Sun", "Moon": "Moon", "Mars": "Mars", "Mercury": "Mercury",
+        "Jupiter": "Jupiter", "Venus": "Venus", "Saturn": "Saturn",
+        "Rahu (Mean)": "Rahu", "Rahu": "Rahu", "Ketu": "Ketu",
+    }
+    if sign not in sign_names:
+        raise RuntimeError(f"Unknown rashi for book lookup: {sign}")
+    book_planet = planet_names.get(planet, planet)
+
+    chapter_marks = list(re.finditer(r"(?m)^The Twelve Rashis · Rashi (\d+)\s*$", raw))
+    sign_number = sign_names.index(sign) + 1
+    chapter = None
+    for i, mark in enumerate(chapter_marks):
+        if int(mark.group(1)) == sign_number:
+            chapter_end = chapter_marks[i + 1].start() if i + 1 < len(chapter_marks) else len(raw)
+            chapter = raw[mark.start():chapter_end]
+            break
+    if not chapter:
+        raise RuntimeError(f"Could not locate the {sign} chapter in {BOOK_LABEL}.")
+
+    # Rashi context: the sign's own chapter, stopping just before the nine-graha
+    # subsections. This ensures the model learns the correct sign before the graha.
+    cloud_match = re.search(r"(?im)^The cloud kitchen:\s*[^\n]*$", chapter)
+    sign_context = chapter[:cloud_match.start()] if cloud_match else chapter[:6500]
+    sign_context = sign_context[-6500:].strip()
+
+    # Exact planet-in-rashi subsection; never substitute the same planet in
+    # another sign or a general planet description from the book's opening pages.
+    planet_heading = re.compile(
+        rf"(?im)^The\s+{re.escape(book_planet)}\s+in\s+{re.escape(sign)}(?:\b|\s*—)[^\n]*$"
+    )
+    pm = planet_heading.search(chapter)
+    if not pm:
+        # A few chapters use an alternate chapter-specific heading. Keep matching
+        # strictly within the selected rashi chapter.
+        planet_heading = re.compile(
+            rf"(?im)^(?:The\s+)?{re.escape(book_planet)}\s+in\s+{re.escape(sign)}\b[^\n]*$"
+        )
+        pm = planet_heading.search(chapter)
+    if not pm:
+        raise RuntimeError(
+            f"The {sign} chapter was found, but its dedicated '{book_planet} in {sign}' "
+            "section was not found. No cross-sign substitution was made."
+        )
+
+    next_section = re.search(
+        r"(?im)^(?:The\s+)?(?:Sun|Moon|Mars|Mercury|Jupiter|Venus|Saturn|Rahu|Ketu)\s+in\s+[^\n]+$|^Several Planets Together[^\n]*$|^.+ Beyond [^\n]+$|^The Body,?[^\n]*$|^The Twelve Houses[^\n]*$",
+        chapter[pm.end():],
+    )
+    planet_end = pm.end() + next_section.start() if next_section else len(chapter)
+    planet_context = chapter[pm.start():planet_end].strip()
+    if len(planet_context) > 9000:
+        planet_context = planet_context[:9000]
+
+    return [
+        {"passage": sign_context, "score": 100, "passage_number": f"{sign} chapter", "stage": "rashi"},
+        {"passage": planet_context, "score": 100, "passage_number": f"{book_planet} in {sign}", "stage": "planet-in-rashi"},
+    ]
+
+
+def get_groq_api_key():
+    """Read the existing Groq credential from Streamlit secrets or environment."""
+    try:
+        key = st.secrets.get("GROQ_API_KEY", "")
+    except Exception:
+        key = ""
+    key = key or os.getenv("GROQ_API_KEY", "")
+    if not key:
+        raise RuntimeError(
+            "GROQ_API_KEY was not found. Keep using the same GROQ_API_KEY "
+            "in .streamlit/secrets.toml or the environment where AstroDecoder runs."
+        )
+    return str(key).strip()
+
+
+def call_groq_book_prediction(chart, planet, passages):
+    api_key = get_groq_api_key()
+    if not passages:
+        raise RuntimeError("No relevant passages were found in the bundled book. No prediction was generated.")
+    p = chart["positions"][planet]
+    house, sign = int(p["house"]), p["sign"]
+    dignity = planetary_dignity(planet, p["longitude"])
+    # The retrieval function returns two ordered, sign-specific sources:
+    # (1) the selected rashi chapter, then (2) the exact graha-in-that-rashi section.
+    # The house is applied only after those two source-reading steps.
+    sign_passage = next((x for x in passages if x.get("stage") == "rashi"), None)
+    planet_passage = next((x for x in passages if x.get("stage") == "planet-in-rashi"), None)
+    if not sign_passage or not planet_passage:
+        raise RuntimeError("Book retrieval did not return both the selected rashi and its planet subsection.")
+    sign_text = str(sign_passage["passage"])[:6500]
+    planet_text = str(planet_passage["passage"])[:9000]
+    prompt = f"""You are analysing one Vedic D1 placement using ONLY the supplied book text from {BOOK_LABEL}.
+
+PLACEMENT FROM THE CALCULATED CHART
+Planet: {planet}
+Rashi/sign: {sign}
+House: {house}
+House topics: {HOUSE_SIGNIFICATIONS.get(house, '')}
+Planetary condition: {dignity}
+Motion: {p.get('retrograde', 'Unknown')}
+
+FOLLOW THIS EXACT RESEARCH WORKFLOW IN ORDER
+STEP 1 — IDENTIFY THE RASHI.
+Read the RASHI CHAPTER first. Extract its defining nature, operating style, strengths, limitations and relevant rules. Do not start predicting yet. Do not borrow characteristics from another sign.
+
+STEP 2 — FIND THE PLANET IN THAT RASHI.
+Now read the dedicated PLANET-IN-RASHI subsection. Extract what this specific planet does in this specific sign, including the described constructive expression and trap/challenge. This exact subsection has priority over generic descriptions of the planet elsewhere in the book.
+
+STEP 3 — SYNTHESISE WITH THE HOUSE.
+Only after Steps 1 and 2, bring in the calculated house. The house determines the life department; the rashi determines the environment/style; the planet is the actor delivering the result. Combine them into one placement-specific prediction. Do not merely paste together three generic descriptions. Apply the book's house-first interpretive discipline when deciding which concrete house matters are relevant, but retain the retrieval sequence above.
+
+STEP 4 — WRITE THE PREDICTION.
+Give a concrete, balanced prediction in 4–6 sentences (about 80–120 words). Include a likely constructive expression and a plausible difficulty only when both are supported by the cited book passages. Make the house connection explicit. Avoid vague statements.
+
+STRICT SOURCE RULES
+- The two supplied excerpts are the only astrology source. No outside astrology knowledge or generic filler.
+- The second excerpt must be the exact '{planet} in {sign}' subsection. Do not use the planet's treatment in another rashi.
+- Do not invent events, timing, certainty, or outcomes. Do not guarantee anything.
+- Do not add lordships, aspects, conjunctions, yogas, dashas, divisional charts or other planets unless these exact excerpts explicitly require them.
+- If the book does not support a meaningful house connection, say so plainly instead of manufacturing one.
+- Separate direct book principles from cautious synthesis; no remedies or advice.
+- End with one short 'Book basis:' line naming the rashi chapter and exact planet subsection used.
+
+SOURCE 1 — RASHI CHAPTER (READ FIRST)
+{sign_text}
+
+SOURCE 2 — EXACT PLANET IN THAT RASHI (READ SECOND)
+{planet_text}
+"""
+    payload = {
+        "model": "openai/gpt-oss-120b",
+        "messages": [
+            {"role": "system", "content": "You are a careful Vedic astrology research assistant. Follow the user's source restrictions exactly."},
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.2,
+        # GPT-OSS spends part of its completion budget on reasoning. Keep
+        # reasoning effort low and reserve enough completion tokens for the
+        # actual prediction text.
+        "reasoning_effort": "low",
+        "max_completion_tokens": 1200,
+        "include_reasoning": False,
+        "stream": False,
+    }
+    request = Request(
+        "https://api.groq.com/openai/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            # Cloudflare may reject Python urllib default client signatures (1010).
+            "User-Agent": "AstroDecoder/1.0 (+https://streamlit.io)",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=120) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:700]
+        raise RuntimeError(f"Groq API HTTP {exc.code}: {detail}") from exc
+    except (URLError, TimeoutError) as exc:
+        raise RuntimeError(f"Could not connect to Groq: {exc}") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise RuntimeError(f"Groq returned unreadable JSON: {exc}") from exc
+    if data.get("error"):
+        raise RuntimeError(f"Groq API error: {data['error']}")
+    choices = data.get("choices") or []
+    if not choices:
+        raise RuntimeError(
+            "Groq returned HTTP 200 but no choices. "
+            f"Response fields: {', '.join(data.keys()) or 'none'}"
+        )
+
+    choice = choices[0] or {}
+    message = choice.get("message") or {}
+    answer = message.get("content")
+    if isinstance(answer, list):
+        answer = "\n".join(
+            str(part.get("text", "")) for part in answer
+            if isinstance(part, dict) and part.get("text")
+        )
+    if answer is None:
+        answer = ""
+    if not str(answer).strip():
+        finish_reason = choice.get("finish_reason", "unknown")
+        usage = data.get("usage") or {}
+        completion_details = usage.get("completion_tokens_details") or {}
+        reasoning_tokens = completion_details.get("reasoning_tokens")
+        completion_tokens = usage.get("completion_tokens")
+        diagnostic = (
+            f"finish_reason={finish_reason}; "
+            f"completion_tokens={completion_tokens}; "
+            f"reasoning_tokens={reasoning_tokens}"
+        )
+        if finish_reason == "length":
+            raise RuntimeError(
+                "Groq stopped at its completion-token limit before producing "
+                "visible prediction text. The app now uses low reasoning effort "
+                "and a 1,200-token completion budget; if this still occurs, "
+                f"the returned diagnostics are: {diagnostic}."
+            )
+        raise RuntimeError(
+            "Groq returned an empty prediction. "
+            f"API diagnostics: {diagnostic}; message fields="
+            f"{', '.join(message.keys()) or 'none'}"
+        )
+    return str(answer).strip()
+
+
+def generate_single_planet_prediction(chart, planet):
+    """Retrieve relevant book excerpts and ask Groq for a source-grounded reading."""
+    placement = chart["positions"][planet]
+    passages = retrieve_book_passages(planet, int(placement["house"]), placement["sign"])
+    prediction = call_groq_book_prediction(chart, planet, passages)
+    return prediction, "Groq (openai/gpt-oss-120b)", passages
+
+
+def generate_ai_synthesis(chart):
+    """Try OpenRouter first, then Groq; keep chart calculations independent."""
+    prompt = build_ai_synthesis_prompt(chart)
+    # OpenRouter is tried first because the reported Groq 403/Cloudflare 1010
+    # is an access block, not a temporary model-capacity error.
+    providers = [
+        ("OpenRouter", get_ai_api_key("OPENROUTER_API_KEY")),
+        ("Groq", get_ai_api_key("GROQ_API_KEY")),
+    ]
+    configured = [(name, key) for name, key in providers if key]
+    if not configured:
+        raise RuntimeError(
+            "Add OPENROUTER_API_KEY and GROQ_API_KEY to .streamlit/secrets.toml. "
+            "At least one key is required; both are recommended for automatic fallback."
+        )
+
+    errors = []
+    for provider, api_key in configured:
+        try:
+            return _call_openai_compatible_ai(provider, api_key, prompt), provider
+        except RuntimeError as exc:
+            errors.append(str(exc))
+    raise RuntimeError(
+        "AI providers could not generate a response. Your chart is still calculated and safe. "
+        + " | ".join(errors)
+    )
+
+
+def build_d1(julian_day, latitude, longitude):
+    swe.set_sid_mode(swe.SIDM_LAHIRI)
+    flags = swe.FLG_MOSEPH | swe.FLG_SIDEREAL | swe.FLG_SPEED
+
+    positions = {}
+    for name, planet_id in PLANETS:
+        lon, speed = calculate_planet(julian_day, planet_id, flags)
+        positions[name] = {
+            "longitude": lon,
+            "sign": sign_name(lon),
+            "sign_index": int(lon // 30),
+            "degree": format_degree(lon),
+            "retrograde": "Yes" if speed < 0 else "No",
+            "speed": speed,
+        }
+
+    rahu_lon = positions["Rahu (Mean)"]["longitude"]
+    ketu_lon = (rahu_lon + 180.0) % 360.0
+    positions["Ketu"] = {
+        "longitude": ketu_lon,
+        "sign": sign_name(ketu_lon),
+        "sign_index": int(ketu_lon // 30),
+        "degree": format_degree(ketu_lon),
+        "retrograde": "Yes",
+        "speed": positions["Rahu (Mean)"].get("speed", 0.0),
+    }
+
+    _, ascmc = swe.houses_ex(
+        julian_day, latitude, longitude, b"W", swe.FLG_SIDEREAL
+    )
+    asc_lon = float(ascmc[0]) % 360.0
+    ascendant = {
+        "longitude": asc_lon,
+        "sign": sign_name(asc_lon),
+        "sign_index": int(asc_lon // 30),
+        "degree": format_degree(asc_lon),
+    }
+
+    # D1 houses are assigned by whole-sign counting from the Ascendant sign.
+    for data in positions.values():
+        data["house"] = ((data["sign_index"] - ascendant["sign_index"]) % 12) + 1
+
+    return positions, ascendant
+
+
+def draw_north_indian_chart(positions, ascendant, chart_title="D1\nRASHI"):
+    """Draw a North Indian chart with the planet degrees inside each cell."""
+    fig, ax = plt.subplots(figsize=(9.0, 9.0), dpi=200)
+    paper = "#fffdf8"
+    ink = "#493f35"
+    accent = "#96764b"
+
+    fig.patch.set_facecolor(paper)
+    ax.set_facecolor(paper)
+    ax.set_xlim(-0.06, 4.06)
+    ax.set_ylim(-0.06, 4.06)
+    ax.set_aspect("equal")
+    ax.axis("off")
+
+    ax.plot([0, 4, 4, 0, 0], [0, 0, 4, 4, 0], color=ink, linewidth=2.0,
+            solid_capstyle="round", zorder=2)
+    ax.plot([2, 4, 2, 0, 2], [4, 2, 0, 2, 4], color=ink, linewidth=1.55,
+            solid_capstyle="round", zorder=2)
+    ax.plot([0, 4], [4, 0], color=ink, linewidth=1.35, zorder=2)
+    ax.plot([4, 0], [4, 0], color=ink, linewidth=1.35, zorder=2)
+
+    centers = {
+        1: (2.00, 3.08), 2: (1.00, 3.66), 3: (0.34, 3.00),
+        4: (1.00, 2.00), 5: (0.34, 1.00), 6: (1.00, 0.34),
+        7: (2.00, 0.92), 8: (3.00, 0.34), 9: (3.66, 1.00),
+        10: (3.00, 2.00), 11: (3.66, 3.00), 12: (3.00, 3.66),
+    }
+    house_signs = {
+        house: RASHIS[(ascendant["sign_index"] + house - 1) % 12]
+        for house in range(1, 13)
+    }
+    house_planets = {house: [] for house in range(1, 13)}
+    abbreviations = {
+        "Sun": "Su", "Moon": "Mo", "Mars": "Ma", "Mercury": "Me",
+        "Jupiter": "Ju", "Venus": "Ve", "Saturn": "Sa",
+        "Rahu (Mean)": "Ra", "Ketu": "Ke",
+    }
+    for planet, data in positions.items():
+        short_name = abbreviations.get(planet, planet)
+        house_planets[data["house"]].append(
+            f"{short_name} {format_chart_degree(data['longitude'])}"
+        )
+
+    narrow_cells = {2, 3, 5, 6, 8, 9, 11, 12}
+    for house in range(1, 13):
+        x, y = centers[house]
+        is_narrow = house in narrow_cells
+        # In a North Indian chart, the small number is the Rashi (sign)
+        # number, not the house number. House placement remains the fixed
+        # diamond position; calculate the sign number from the Ascendant sign.
+        rashi_number = ((ascendant["sign_index"] + house - 1) % 12) + 1
+        ax.text(
+            x, y + 0.13, f"{rashi_number:02d}  {house_signs[house].upper()}",
+            ha="center", va="center", fontsize=11.8 if is_narrow else 13.0,
+            fontweight="bold", color=ink, zorder=4, clip_on=False,
+        )
+
+        contents = []
+        if house == 1:
+            contents.append(f"ASC {format_chart_degree(ascendant['longitude'])}")
+        contents.extend(house_planets[house])
+        if contents:
+            planet_size = 13.0 if is_narrow else 14.2
+            if len(contents) >= 3:
+                planet_size -= 1.0
+            if len(contents) >= 5:
+                planet_size -= 1.0
+            ax.text(
+                x, y - 0.075, "\n".join(contents),
+                ha="center", va="center", fontsize=planet_size,
+                color=accent if house == 1 else "#26384a",
+                fontweight="bold" if house == 1 else "normal",
+                linespacing=1.08, zorder=4, clip_on=False,
+            )
+
+    ax.text(
+        2, 2, chart_title, ha="center", va="center", fontsize=16,
+        fontweight="bold", color=accent, linespacing=1.15, zorder=5,
+        bbox={"boxstyle": "round,pad=0.28", "facecolor": paper,
+              "edgecolor": "none", "alpha": 0.97},
+    )
+    fig.subplots_adjust(left=0.025, right=0.975, bottom=0.025, top=0.975)
+    return fig
+
+def create_pdf(name, birth_local, place, latitude, longitude,
+               timezone_name, ascendant, navamsa_ascendant,
+               d1_chart_png, d9_chart_png, positions, d9_positions):
+    """Create a detailed chart report with D1/D9 tables and Parashari status."""
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(
+        buffer, pagesize=landscape(A4), rightMargin=10 * mm, leftMargin=10 * mm,
+        topMargin=10 * mm, bottomMargin=10 * mm
+    )
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(
+        name="SmallNote", parent=styles["BodyText"], fontSize=7.5,
+        leading=10, textColor=colors.HexColor("#555555")
+    ))
+    styles.add(ParagraphStyle(
+        name="TableText", parent=styles["BodyText"], fontSize=6.8,
+        leading=8.2, wordWrap="CJK"
+    ))
+    styles.add(ParagraphStyle(
+        name="SectionHead", parent=styles["Heading2"], fontSize=13,
+        leading=16, textColor=colors.HexColor("#26384a"), spaceBefore=7,
+        spaceAfter=5
+    ))
+    safe_name = escape(name or "Not provided")
+    safe_place = escape(place)
+    safe_timezone = escape(timezone_name)
+
+    d1_image = RLImage(BytesIO(d1_chart_png), width=105 * mm, height=105 * mm)
+    d9_image = RLImage(BytesIO(d9_chart_png), width=105 * mm, height=105 * mm)
+    chart_pair = Table([[d1_image, d9_image]], colWidths=[132 * mm, 132 * mm])
+    chart_pair.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+    ]))
+
+    story = [
+        Paragraph("AstroDecoder — Detailed Parashari Birth Chart Report", styles["Title"]),
+        Paragraph("Sidereal zodiac · Lahiri ayanamsa · Swiss Ephemeris Moshier · Mean Rahu",
+                  styles["SmallNote"]),
+        Spacer(1, 3 * mm),
+        Paragraph(
+            f"<b>Name:</b> {safe_name} &nbsp;&nbsp; "
+            f"<b>Birth:</b> {birth_local.strftime('%d %B %Y, %H:%M %Z')} &nbsp;&nbsp; "
+            f"<b>Place:</b> {safe_place}<br/>"
+            f"<b>Coordinates:</b> {latitude:.5f}, {longitude:.5f} &nbsp;&nbsp; "
+            f"<b>Timezone:</b> {safe_timezone}<br/>"
+            f"<b>D1 Lagna:</b> {ascendant['sign']} ({ascendant['degree']}) &nbsp;&nbsp; "
+            f"<b>D9 Lagna:</b> {navamsa_ascendant['sign']} ({navamsa_ascendant['degree']})",
+            styles["BodyText"]
+        ),
+        Spacer(1, 3 * mm),
+        chart_pair,
+        Spacer(1, 2 * mm),
+        Paragraph(
+            "D1 houses and D9 houses are whole-sign houses counted from the respective "
+            "Ascendant. Planetary positions are sidereal. Rahu is the mean node; Ketu is "
+            "placed exactly opposite Rahu.",
+            styles["SmallNote"]
+        ),
+        Paragraph("1. D1 Rashi — complete planetary condition", styles["SectionHead"]),
+    ]
+
+    details = enrich_planetary_details(positions)
+    order = ["Sun", "Moon", "Mars", "Mercury", "Jupiter", "Venus",
+             "Saturn", "Rahu (Mean)", "Ketu"]
+    headers = ["Graha", "D1 sign & degree", "House", "Nakshatra / Pada",
+               "Motion", "Speed°/day", "Combustion",
+               "Dignity in sign", "Sign lord", "Natural relation",
+               "Temporary relation", "Compound relation"]
+    rows = [[Paragraph(f"<b>{escape(h)}</b>", styles["TableText"]) for h in headers]]
+    for planet in order:
+        p = positions[planet]
+        d = details[planet]
+        deg = format_degree(p["longitude"])
+        motion = "Retrograde" if p["retrograde"] == "Yes" else "Direct"
+        speed = d["speed"]
+        rows.append([
+            Paragraph(escape(planet.replace(" (Mean)", "")), styles["TableText"]),
+            Paragraph(f"{escape(p['sign'])}<br/>{deg}", styles["TableText"]),
+            str(p["house"]),
+            Paragraph(f"{escape(d['nakshatra'])}<br/>Pada {d['pada']}", styles["TableText"]),
+            motion,
+            f"{speed:+.3f}",
+            Paragraph(escape(d["combust"]), styles["TableText"]),
+            Paragraph(escape(d["dignity"]), styles["TableText"]),
+            d["sign_lord"],
+            d["natural_relation"],
+            d["temporary_relation"],
+            d["compound_relation"],
+        ])
+
+    widths = [19, 30, 10, 28, 18, 18, 27, 29, 18, 22, 24, 25]
+    d1_table = Table(rows, colWidths=[w * mm for w in widths], repeatRows=1,
+                     hAlign="LEFT")
+    d1_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#26384a")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#c9c2b6")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1),
+         [colors.white, colors.HexColor("#f4f1ea")]),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ALIGN", (2, 1), (2, -1), "CENTER"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.extend([d1_table, Spacer(1, 3 * mm)])
+
+    story.append(Paragraph("2. D9 Navamsa — planetary placements", styles["SectionHead"]))
+    d9_headers = ["Graha", "D9 sign & degree", "House", "Dignity in D9 sign",
+                  "Sign lord", "Retrograde"]
+    d9_rows = [[Paragraph(f"<b>{escape(h)}</b>", styles["TableText"]) for h in d9_headers]]
+    for planet in order:
+        p = d9_positions[planet]
+        d9_rows.append([
+            planet.replace(" (Mean)", ""),
+            Paragraph(f"{escape(p['sign'])}<br/>{p['degree']}", styles["TableText"]),
+            str(p["house"]),
+            planetary_dignity(planet, p["longitude"]),
+            SIGN_LORDS[p["sign"]],
+            "Yes" if p["retrograde"] == "Yes" else "No",
+        ])
+    d9_table = Table(d9_rows, colWidths=[34*mm, 43*mm, 18*mm, 62*mm, 38*mm, 30*mm],
+                     repeatRows=1)
+    d9_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#26384a")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#c9c2b6")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1),
+         [colors.white, colors.HexColor("#f4f1ea")]),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.append(d9_table)
+
+    story.extend([
+        Paragraph("3. How the Parashari status columns are determined", styles["SectionHead"]),
+        Paragraph(
+            "<b>Sign dignity:</b> For the seven classical visible grahas, the report "
+            "checks exaltation/debilitation signs and their deepest degrees, Moolatrikona "
+            "ranges, own signs, and otherwise classifies the occupied sign by the natural "
+            "relationship with its ruler. A planet in the exact deepest exaltation or "
+            "debilitation degree is separately marked. Rahu and Ketu are not assigned "
+            "exaltation, debilitation, own-sign or Moolatrikona status here because these "
+            "are not uniformly specified in the core seven-graha BPHS scheme.<br/>"
+            "<b>Combustion:</b> Angular distance from the Sun is compared with the BPHS "
+            "combustion limits: Moon 12°, Mars 17°, Mercury 14° (12° when retrograde), "
+            "Jupiter 11°, Venus 10° (8° when retrograde), Saturn 15°. Nodes are marked "
+            "not applicable. The table shows the measured separation and threshold.<br/>"
+            "<b>Natural friendship:</b> BPHS 3.55 natural relationship of the graha to "
+            "the lord of its occupied sign. Friendship is directional; it need not be "
+            "reciprocal.<br/>"
+            "<b>Temporary friendship:</b> BPHS 3.56: a planet in the 2nd, 3rd, 4th, 10th, "
+            "11th or 12th from another is a temporary friend; otherwise temporary enemy. "
+            "Here this is calculated between the placed planet and its sign lord.<br/>"
+            "<b>Compound (Panchadha) relationship:</b> BPHS 3.57–58 combines natural and "
+            "temporary relationship: friend+friend = great friend; neutral+friend = friend; "
+            "friend+enemy or enemy+friend = neutral; neutral+enemy = enemy; "
+            "enemy+enemy = great enemy.",
+            styles["SmallNote"]
+        ),
+        Spacer(1, 2 * mm),
+        Paragraph(
+            "<b>Important scope note:</b> This is a computational chart report, not a "
+            "complete prediction. Shadbala, Ishta/Kashta Phala, Ashtakavarga, divisional "
+            "strength synthesis, planetary war, retrogression strength, avasthas, "
+            "functional beneficence, yogas and dasha interpretation are not calculated "
+            "in this version. Dignity or combustion alone does not determine the full "
+            "strength or result of a graha. Classical authors and editions sometimes "
+            "differ on node dignity and certain interpretive conventions.",
+            styles["SmallNote"]
+        ),
+    ])
+    doc.build(story)
+    buffer.seek(0)
+    return buffer
+
+# Page styling
+st.markdown("""
+<style>
+.stApp {background: #f5f2eb;}
+[data-testid="stHeader"] {background: transparent;}
+.hero {padding: 1.45rem 1.6rem; border-radius: 18px;
+background: linear-gradient(120deg,#17283c,#385568); color: white; margin-bottom: 1.25rem;}
+.hero h1 {color:white; margin:0; font-size:2rem;}
+.hero p {color:#e1e8eb; margin:.35rem 0 0 0;}
+div[data-testid="stMetric"] {background:white; padding:14px; border-radius:12px; border:1px solid #e6e0d4;}
+div[data-testid="stForm"] {background:#fffdf8; padding:1rem 1.2rem; border-radius:14px; border:1px solid #e6e0d4;}
+</style>
+""", unsafe_allow_html=True)
+
+st.markdown(
+    '<div class="hero"><h1>☼ AstroDecoder</h1>'
+    '<p>Vedic birth chart calculator · D1 Rashi & D9 Navamsa</p></div>',
+    unsafe_allow_html=True
+)
+
+# The browser component stores only birth details. Opening an entry sends those
+# details back to Python so AstroDecoder can refill the form and recalculate D1/D9.
+saved_open_event = _saved_birth_component(
+    mode="select", key="saved_birth_selector", default=None
+)
+if (isinstance(saved_open_event, dict)
+        and saved_open_event.get("action") == "open"
+        and saved_open_event.get("event_id") != st.session_state.get("last_saved_open_event")):
+    profile = saved_open_event.get("profile", {})
+    try:
+        st.session_state["person_name_input"] = str(profile.get("name") or "")
+        st.session_state["birth_date_input"] = date.fromisoformat(profile["birth_date"])
+        st.session_state["birth_time_input"] = time.fromisoformat(profile["birth_time"])
+        st.session_state["birthplace_query"] = str(profile.get("place") or "")
+        st.session_state["selected_birthplace"] = str(profile.get("place") or "")
+        st.session_state["birthplace_choice"] = None
+        st.session_state["latitude_input"] = float(profile["latitude"])
+        st.session_state["longitude_input"] = float(profile["longitude"])
+        st.session_state["timezone_input"] = str(profile["timezone_name"])
+        st.session_state["last_saved_open_event"] = saved_open_event.get("event_id")
+        st.session_state["_auto_calculate_saved_birth"] = True
+        st.session_state.pop("chart_result", None)
+        st.rerun()
+    except (KeyError, TypeError, ValueError) as exc:
+        st.error(f"This saved birth profile is incomplete or invalid: {exc}")
+
+st.markdown("### Birth details")
+st.caption(
+    "Enter the birthplace and its coordinates. For locations in India, "
+    "the timezone is normally Asia/Kolkata."
+)
+
+default_lat = 26.1200
+default_lon = 85.3800
+default_tz = "Asia/Kolkata"
+
+# The location search is outside a form so the suggestion list can update
+# as the user types. Selecting a result fills coordinates and timezone.
+c1, c2 = st.columns(2)
+with c1:
+    person_name = st.text_input("Name (optional)", key="person_name_input", placeholder="Enter name")
+    if "default_birth_date" not in st.session_state:
+        today = date.today()
+        start_year = max(1900, today.year - 70)
+        end_year = today.year - 18
+        random_year = random.randint(start_year, end_year)
+        random_month = random.randint(1, 12)
+        # Choose a valid day for the randomly selected month/year.
+        import calendar
+        random_day = random.randint(1, calendar.monthrange(random_year, random_month)[1])
+        st.session_state["default_birth_date"] = date(random_year, random_month, random_day)
+    if "birth_date_input" not in st.session_state:
+        st.session_state["birth_date_input"] = st.session_state["default_birth_date"]
+    if "birth_time_input" not in st.session_state:
+        st.session_state["birth_time_input"] = time(14, 4)
+    birth_date = st.date_input(
+        "Date of birth", min_value=date(1800, 1, 1),
+        max_value=date(2200, 12, 31), key="birth_date_input"
+    )
+    birth_time = st.time_input("Local birth time", key="birth_time_input")
+    place_query = st.text_input(
+        "Birthplace", key="birthplace_query", on_change=clear_selected_birthplace,
+        placeholder="Start typing a city, town or village (e.g. Dhaka, Bihar)"
+    )
+    geoapify_key = get_geoapify_api_key()
+    place_matches = []
+    search_failed = False
+    if len(place_query.strip()) >= 3:
+        if not geoapify_key:
+            st.info(
+                "Add your Geoapify API key to `.streamlit/secrets.toml` "
+                "to enable location suggestions."
+            )
+        else:
+            try:
+                place_matches = search_places(place_query, geoapify_key)
+            except RuntimeError as exc:
+                st.error(str(exc))
+                search_failed = True
+
+    place_options = {item["label"]: item for item in place_matches}
+    st.session_state["birthplace_options"] = place_options
+    if place_matches:
+        st.selectbox(
+            "Select the correct location",
+            options=list(place_options.keys()),
+            index=None, placeholder="Choose a matching place",
+            key="birthplace_choice", on_change=apply_location_selection
+        )
+    elif len(place_query.strip()) >= 3 and geoapify_key and not search_failed:
+        st.caption("No matches found. Try another spelling or a nearby town.")
+    st.markdown(
+        '[Powered by Geoapify](https://www.geoapify.com/) · '
+        'Data © OpenStreetMap contributors'
+    )
+with c2:
+    if "latitude_input" not in st.session_state:
+        st.session_state["latitude_input"] = float(default_lat)
+    if "longitude_input" not in st.session_state:
+        st.session_state["longitude_input"] = float(default_lon)
+    if "timezone_input" not in st.session_state:
+        st.session_state["timezone_input"] = default_tz
+    latitude = st.number_input(
+        "Latitude", min_value=-90.0, max_value=90.0,
+        step=0.0001, format="%.5f", key="latitude_input"
+    )
+    longitude = st.number_input(
+        "Longitude", min_value=-180.0, max_value=180.0,
+        step=0.0001, format="%.5f", key="longitude_input"
+    )
+    timezone_name = st.text_input(
+        "Timezone", key="timezone_input",
+        help="Automatically filled from the selected location; editable if needed."
+    )
+
+place = st.session_state.get("selected_birthplace") or place_query.strip()
+submitted = st.button("Calculate D1 + D9 charts", type="primary", use_container_width=True)
+auto_calculate_saved = st.session_state.pop("_auto_calculate_saved_birth", False)
+
+if submitted or auto_calculate_saved:
+    try:
+        timezone_name = timezone_name.strip()
+        local_zone = ZoneInfo(timezone_name)
+        local_birth = datetime.combine(birth_date, birth_time).replace(tzinfo=local_zone)
+        utc_birth = local_birth.astimezone(timezone.utc)
+        utc_hour = (
+            utc_birth.hour + utc_birth.minute / 60 + utc_birth.second / 3600
+        )
+        jd = swe.julday(
+            utc_birth.year, utc_birth.month, utc_birth.day,
+            utc_hour, swe.GREG_CAL
+        )
+
+        positions, ascendant = build_d1(
+            jd, float(latitude), float(longitude)
+        )
+        d9_positions, d9_ascendant = build_d9(positions, ascendant)
+        st.session_state["chart_result"] = {
+            "name": person_name,
+            "birth_local": local_birth,
+            "place": place or "Not specified",
+            "latitude": float(latitude),
+            "longitude": float(longitude),
+            "timezone_name": timezone_name,
+            "positions": positions,
+            "ascendant": ascendant,
+            "d9_positions": d9_positions,
+            "d9_ascendant": d9_ascendant,
+        }
+    except ZoneInfoNotFoundError:
+        st.error(
+            f"Timezone '{timezone_name}' was not recognized. "
+            "Use a valid IANA timezone such as Asia/Kolkata."
+        )
+    except Exception as exc:
+        st.error(f"Could not calculate the chart: {exc}")
+
+result = st.session_state.get("chart_result")
+if result and "d9_positions" not in result:
+    # Rebuild D9 if a previous D1-only result is still in this Streamlit session.
+    result["d9_positions"], result["d9_ascendant"] = build_d9(
+        result["positions"], result["ascendant"]
+    )
+if result:
+    st.divider()
+    st.markdown("### D1 — Rashi &nbsp;&nbsp;&nbsp;&nbsp; D9 — Navamsa", unsafe_allow_html=True)
+    col_d1, col_d9 = st.columns(2, gap="large")
+
+    d1_fig = draw_north_indian_chart(
+        result["positions"], result["ascendant"], "D1\nRASHI"
+    )
+    d9_fig = draw_north_indian_chart(
+        result["d9_positions"], result["d9_ascendant"], "D9\nNAVAMSA"
+    )
+    d1_buffer = BytesIO()
+    d9_buffer = BytesIO()
+    d1_fig.savefig(d1_buffer, format="png", dpi=180, bbox_inches="tight",
+                   facecolor=d1_fig.get_facecolor())
+    d9_fig.savefig(d9_buffer, format="png", dpi=180, bbox_inches="tight",
+                   facecolor=d9_fig.get_facecolor())
+    d1_chart_png = d1_buffer.getvalue()
+    d9_chart_png = d9_buffer.getvalue()
+
+    # Display both divisional charts side by side.
+    with col_d1:
+        st.pyplot(d1_fig, use_container_width=True)
+    with col_d9:
+        st.pyplot(d9_fig, use_container_width=True)
+    plt.close(d1_fig)
+    plt.close(d9_fig)
+
+    st.caption(
+        "Planet abbreviations: Su = Sun · Mo = Moon · Ma = Mars · Me = Mercury · "
+        "Ju = Jupiter · Ve = Venus · Sa = Saturn · Ra = Rahu · Ke = Ketu. "
+        "Each label includes the planet's degree and minute within its sign."
+    )
+
+    chart_signature = json.dumps({
+        "birth": result["birth_local"].isoformat(),
+        "positions": {
+            name: [p["longitude"], p["house"]]
+            for name, p in result["positions"].items()
+        },
+    }, sort_keys=True)
+    if st.session_state.get("planet_prediction_chart_signature") != chart_signature:
+        st.session_state.pop("single_planet_prediction", None)
+        st.session_state.pop("single_planet_prediction_error", None)
+        st.session_state["planet_prediction_chart_signature"] = chart_signature
+
+    st.divider()
+    st.subheader("Explore each planet individually")
+    st.caption(
+        "Select a planet. AstroDecoder searches the bundled Rashi Chakra Vidhanam text for relevant planet, "
+        "D1 sign and house passages, then asks xAI Grok to predict using those excerpts only."
+    )
+    planet_names = list(result["positions"].keys())
+    # Three columns keep the planet selectors compact and easy to scan.
+    for row_start in range(0, len(planet_names), 3):
+        planet_cols = st.columns(3)
+        for offset, planet_name in enumerate(planet_names[row_start:row_start + 3]):
+            with planet_cols[offset]:
+                if st.button(planet_name, key=f"planet_predict_{row_start}_{planet_name}",
+                             use_container_width=True):
+                    with st.spinner(f"Preparing {planet_name} prediction..."):
+                        try:
+                            prediction, provider_used, book_passages = generate_single_planet_prediction(
+                                result, planet_name
+                            )
+                            st.session_state["single_planet_prediction"] = {
+                                "planet": planet_name,
+                                "text": prediction,
+                                "provider": provider_used,
+                                "book_passages": book_passages,
+                                "chart_signature": chart_signature if "chart_signature" in locals() else json.dumps(
+                                    {n: [v["longitude"], v["house"]] for n, v in result["positions"].items()},
+                                    sort_keys=True,
+                                ),
+                            }
+                        except RuntimeError as exc:
+                            st.session_state["single_planet_prediction_error"] = str(exc)
+                            st.session_state.pop("single_planet_prediction", None)
+    selected_prediction = st.session_state.get("single_planet_prediction")
+    if selected_prediction:
+        st.markdown(f"#### {selected_prediction['planet']} — individual prediction")
+        st.caption(f"Generated with {selected_prediction['provider']} · Source: {BOOK_LABEL}")
+        st.markdown(selected_prediction["text"])
+        with st.expander("Book passages used"):
+            for item in selected_prediction.get("book_passages", []):
+                st.caption(f"Passage {item['passage_number']} · match score {item['score']}")
+                st.write(item["passage"])
+    if st.session_state.get("single_planet_prediction_error"):
+        st.error(st.session_state.pop("single_planet_prediction_error"))
+
+    pdf = create_pdf(
+        result["name"], result["birth_local"], result["place"],
+        result["latitude"], result["longitude"], result["timezone_name"],
+        result["ascendant"], result["d9_ascendant"],
+        d1_chart_png, d9_chart_png,
+        result["positions"], result["d9_positions"]
+    )
+    st.download_button(
+        "Download D1 + D9 PDF report", data=pdf,
+        file_name="astrodecoder_d1_d9_charts.pdf",
+        mime="application/pdf", type="primary",
+        use_container_width=True
+    )
+
+    # Save only the input details required to reproduce this chart.
+    birth_profile = {
+        "name": result["name"] or "",
+        "birth_date": result["birth_local"].date().isoformat(),
+        "birth_time": result["birth_local"].time().replace(tzinfo=None).isoformat(timespec="minutes"),
+        "place": result["place"],
+        "latitude": float(result["latitude"]),
+        "longitude": float(result["longitude"]),
+        "timezone_name": result["timezone_name"],
+    }
+    _saved_birth_component(
+        mode="save", current_profile=birth_profile,
+        key="saved_birth_saver", default=None
+    )
+    st.caption(
+        "D1 and D9 houses use whole-sign counting from the Ascendant sign. "
+        "Verify the birth time, birthplace and coordinates."
+    )
+st.markdown("---")
+st.caption(
+    "AstroDecoder · D1 Rashi and D9 Navamsa calculations · No interpretation comments."
+)
