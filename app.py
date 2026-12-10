@@ -1166,12 +1166,13 @@ def _next_vimshottari_lord(lord):
 
 
 def calculate_vimshottari_timeline(moon_longitude, birth_datetime, start_date, end_date):
-    """Return Vimshottari Mahadasha/Antardasha intervals for a date range.
+    """Return Vimshottari MD, AD and PD intervals for a date range.
 
     The first Mahadasha is determined by the natal sidereal Moon's Nakshatra.
     The balance at birth is proportional to the untraversed part of that
-    Nakshatra. Only MD and AD are calculated and returned; Pratyantardasha is
-    deliberately not used in this application.
+    Nakshatra. Each MD is divided into nine Antardashas and each AD into nine
+    Pratyantardashas, with each sub-period proportional to its Vimshottari lord's
+    standard year allocation.
     """
     moon_longitude = float(moon_longitude) % 360.0
     birth_local_naive = birth_datetime.replace(tzinfo=None)
@@ -1198,13 +1199,24 @@ def calculate_vimshottari_timeline(moon_longitude, birth_datetime, start_date, e
         while ad_start < md_end:
             ad_days = md_days * VIMSHOTTARI_YEARS[ad_lord] / 120.0
             ad_end = min(md_end, ad_start + timedelta(days=ad_days))
-            if ad_end > range_start and ad_start < range_end:
-                intervals.append({
-                    "start": ad_start,
-                    "end": ad_end,
-                    "mahadasha": md_lord,
-                    "antardasha": ad_lord,
-                })
+            # Each Antardasha is subdivided into nine Pratyantardashas.
+            # The PD sequence begins with the Antardasha lord itself.
+            pd_start = ad_start
+            pd_lord = ad_lord
+            while pd_start < ad_end:
+                pd_duration_days = ad_days * VIMSHOTTARI_YEARS[pd_lord] / 120.0
+                pd_end = min(ad_end, pd_start + timedelta(days=pd_duration_days))
+                if pd_end > range_start and pd_start < range_end:
+                    intervals.append({
+                        "start": pd_start,
+                        "end": pd_end,
+                        "mahadasha": md_lord,
+                        "antardasha": ad_lord,
+                        "pratyantardasha": pd_lord,
+                    })
+                pd_start = pd_end
+                pd_lord = _next_vimshottari_lord(pd_lord)
+
             ad_start = ad_end
             ad_lord = _next_vimshottari_lord(ad_lord)
         md_start = md_end
@@ -1222,7 +1234,7 @@ def calculate_vimshottari_timeline(moon_longitude, birth_datetime, start_date, e
 
 
 def get_vimshottari_at(timeline, moment):
-    """Return the Mahadasha and Antardasha active at a local naive datetime."""
+    """Return the active Mahadasha, Antardasha and Pratyantardasha."""
     for period in timeline.get("intervals", []):
         if period["start"] <= moment < period["end"]:
             return period
@@ -1360,7 +1372,7 @@ def correlate_transit_windows_with_dasha(
     transit_windows, dasha_timeline, d1_positions, d1_ascendant,
     d9_positions, d9_ascendant
 ):
-    """Split transit windows at Antardasha boundaries; score MD and AD only."""
+    """Split windows at Pratyantardasha boundaries and score MD, AD and PD."""
     correlated = []
     for transit_window in transit_windows:
         transit_start = datetime.combine(transit_window["start_date"], time.min)
@@ -1382,6 +1394,7 @@ def correlate_transit_windows_with_dasha(
             for level, lord in (
                 ("Mahadasha", dasha_period["mahadasha"]),
                 ("Antardasha", dasha_period["antardasha"]),
+                ("Pratyantardasha", dasha_period["pratyantardasha"]),
             ):
                 d1_result = score_dasha_lord_in_d1(lord, d1_positions, d1_ascendant)
                 d9_result = score_dasha_lord_in_d9(lord, d9_positions, d9_ascendant)
@@ -1415,6 +1428,7 @@ def correlate_transit_windows_with_dasha(
                 "end_date": end_inclusive.date(),
                 "mahadasha": dasha_period["mahadasha"],
                 "antardasha": dasha_period["antardasha"],
+                "pratyantardasha": dasha_period["pratyantardasha"],
                 "transit_score": transit_score,
                 "d1_dasha_score": d1_dasha_score,
                 "d9_score": d9_score,
@@ -1428,7 +1442,7 @@ def correlate_transit_windows_with_dasha(
             })
 
     # Rank lexicographically: transit activation is the primary criterion.
-    # Dasha activation (D1 + D9 + Venus/Rahu/Moon bonuses) breaks transit-score ties.
+    # Dasha activation (D1 + D9 + Venus/Rahu/Moon bonuses for MD/AD/PD) breaks transit-score ties.
     # In Dasha-only mode all transit scores are zero, so Dasha points determine rank.
     correlated.sort(key=lambda item: (
         -item["transit_score"],
@@ -1990,7 +2004,7 @@ if result:
         use_dasha = st.checkbox(
             "Use Vimshottari Dasha scoring", value=True,
             key="marriage_use_dasha",
-            help="Scores only Mahadasha and Antardasha lords using D1 7th-house links, D9 1st/7th-house links and Venus/Rahu/Moon Karaka bonuses; only MD and AD are considered.",
+            help="Scores Mahadasha, Antardasha and Pratyantardasha lords using D1 7th-house links, D9 1st/7th-house links and Venus/Rahu/Moon Karaka bonuses.",
         )
     analysis_mode = "both" if use_transits and use_dasha else "transit" if use_transits else "dasha" if use_dasha else "none"
 
@@ -2082,7 +2096,7 @@ if result:
                         correlated_windows.append({
                             "start_datetime": start_dt, "end_datetime": end_dt,
                             "start_date": window["start_date"], "end_date": window["end_date"],
-                            "mahadasha": "—", "antardasha": "—",
+                            "mahadasha": "—", "antardasha": "—", "pratyantardasha": "—",
                             "transit_score": int(window["score"]), "d1_dasha_score": 0,
                             "d9_score": 0, "venus_bonus": 0, "rahu_bonus": 0, "moon_bonus": 0, "total_score": int(window["score"]),
                             "transit_signs": window.get("transit_signs", {}),
@@ -2120,7 +2134,7 @@ if result:
             if start_dasha:
                 st.caption(
                     "Vimshottari at forecast start: "
-                    f"{start_dasha['mahadasha']} / {start_dasha['antardasha']}"
+                    f"{start_dasha['mahadasha']} / {start_dasha['antardasha']} / {start_dasha['pratyantardasha']}"
                 )
         if not correlated_windows:
             if active_mode == "transit":
@@ -2166,6 +2180,7 @@ if result:
                     "To": window["end_datetime"].strftime("%d %b %Y %H:%M"),
                     "Mahadasha": window["mahadasha"],
                     "Antardasha": window["antardasha"],
+                    "Pratyantardasha": window.get("pratyantardasha", "—"),
                     "Transit": window["transit_score"],
                     "D1 Dasha": window["d1_dasha_score"],
                     "D9 Dasha": window["d9_score"],
@@ -2194,25 +2209,25 @@ if result:
 - +1 when it aspects the target Rashi by Parashari Graha Drishti.
 - Targets: D1 1st house, 7th house, 1st lord and 7th lord. Venus is excluded from transit scoring.
 
-**2. D1 7th-house score for each running Dasha lord (MD and AD separately)**
+**2. D1 7th-house score for each running Dasha lord (MD, AD and PD separately)**
 - +2 for occupying the D1 7th-house Rashi.
 - +2 for owning the D1 7th house.
 - +2 for conjunction (same Rashi) with the D1 7th lord.
 - +1 for aspecting the D1 7th-house Rashi or the Rashi occupied by its lord.
 
-**3. D9 score for each running Dasha lord (MD and AD separately)**
+**3. D9 score for each running Dasha lord (MD, AD and PD separately)**
 - +2 for occupying D9 1st or 7th house.
 - +2 for owning D9 1st or 7th house.
 - +2 for conjunction (same D9 Rashi) with D9 1st lord or 7th lord.
 - +1 for aspecting the D9 1st/7th house or the sign occupied by either lord.
 
 **4. Dasha Karaka bonuses**
-- Venus: +1 when Venus is the Mahadasha lord and +1 when Venus is the Antardasha lord.
-- Rahu: +1 when Rahu is the Mahadasha lord and +1 when Rahu is the Antardasha lord.
-- Moon: +1 when Moon is the Mahadasha lord and +1 when Moon is the Antardasha lord.
-- If any of these planets is both MD and AD lord, that planet contributes +2.
+- Venus: +1 when Venus is the Mahadasha, Antardasha or Pratyantardasha lord.
+- Rahu: +1 when Rahu is the Mahadasha, Antardasha or Pratyantardasha lord.
+- Moon: +1 when Moon is the Mahadasha, Antardasha or Pratyantardasha lord.
+- Each matching level is counted separately. For example, Venus as MD and PD lord contributes +2.
 
-**Combined score in Both mode = D1 transit points + D1 7th-house Dasha points + D9 points for MD/AD + Venus bonus + Rahu bonus + Moon bonus.** Each matching Dasha interval is split at Antardasha boundaries only. Pratyantardasha is not calculated or considered. In Transit-only mode, only transit points are used. In Dasha-only mode, only D1/D9 Dasha points and the Venus/Rahu/Moon Dasha bonuses are used.
+**Combined score in Both mode = D1 transit points + D1 7th-house Dasha points + D9 points for MD/AD/PD + Venus bonus + Rahu bonus + Moon bonus.** Each matching Dasha interval is split at Pratyantardasha boundaries. In Transit-only mode, only transit points are used. In Dasha-only mode, only D1/D9 Dasha points and the Venus/Rahu/Moon Dasha bonuses are used.
 """)
         st.warning(
             "This is a rule-based astrological screening score, not a statistical probability or a guarantee "
