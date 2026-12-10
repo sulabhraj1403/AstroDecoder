@@ -2334,10 +2334,9 @@ if result:
         st.markdown(
             "The birth Mahadasha is selected from the lord of the natal Moon's "
             "Nakshatra. The unexpired portion at birth is calculated from the "
-            "Moon's progress through that Nakshatra. Antardasha lengths are "
-            "proportional to the standard 120-year Vimshottari sequence. "
-            "Pratyantardasha is not calculated or used. AstroDecoder uses a 365.25-day year for date "
-            "arithmetic."
+            "Moon's progress through that Nakshatra. Antardasha and Pratyantardasha "
+            "lengths are proportional to the standard 120-year Vimshottari sequence. "
+            "AstroDecoder uses a 365.25-day year for date arithmetic."
         )
 
     st.divider()
@@ -2406,6 +2405,22 @@ if result:
                 first_lord = SIGN_LORDS[RASHIS[first_sign]]
                 seventh_lord = SIGN_LORDS[RASHIS[seventh_sign]]
 
+                # STAGE 1: calculate and score Vimshottari periods first.
+                # No transit calculation is performed until this Dasha screening is ready.
+                dasha_timeline = None
+                scored_dasha_periods = []
+                if use_dasha:
+                    dasha_timeline = calculate_vimshottari_timeline(
+                        result["positions"]["Moon"]["longitude"],
+                        result["birth_local"], transit_start, transit_end,
+                    )
+                    scored_dasha_periods = score_vimshottari_periods(
+                        dasha_timeline,
+                        result["positions"], result["ascendant"],
+                        result["d9_positions"], result["d9_ascendant"],
+                    )
+
+                # STAGE 2: calculate Saturn/Jupiter transit windows after Dasha scoring.
                 if use_transits:
                     transit_result = calculate_marriage_transit_windows(
                         result["positions"], result["ascendant"], transit_start,
@@ -2421,26 +2436,14 @@ if result:
                         "seventh_lord": seventh_lord, "targets": [],
                     }
 
-                dasha_timeline = None
-                if use_dasha:
-                    dasha_timeline = calculate_vimshottari_timeline(
-                        result["positions"]["Moon"]["longitude"],
-                        result["birth_local"], transit_start, transit_end,
-                    )
-                    if use_transits:
-                        base_windows = transit_windows
-                    else:
-                        # A single neutral window lets the Dasha engine evaluate every
-                        # MD/AD interval across the full selected range.
-                        base_windows = [{
-                            "start_date": transit_start, "end_date": transit_end,
-                            "score": 0, "activations": [], "transit_signs": {},
-                        }]
+                # STAGE 3: intersect the already-scored Dasha periods with transit windows.
+                if use_dasha and use_transits:
                     correlated_windows = correlate_transit_windows_with_dasha(
-                        base_windows, dasha_timeline,
-                        result["positions"], result["ascendant"],
-                        result["d9_positions"], result["d9_ascendant"],
+                        transit_windows, scored_dasha_periods
                     )
+                elif use_dasha:
+                    # Dasha-only mode presents the Stage-1 ranking without transit points.
+                    correlated_windows = scored_dasha_periods
                 else:
                     # Transit-only results are displayed without artificial Dasha splits.
                     correlated_windows = []
@@ -2460,6 +2463,8 @@ if result:
 
                 transit_result["windows"] = transit_windows
                 transit_result["dasha_timeline"] = dasha_timeline
+                transit_result["scored_dasha_periods"] = scored_dasha_periods
+                st.session_state.pop("marriage_ai_window_result", None)
                 transit_result["correlated_windows"] = correlated_windows
                 transit_result["analysis_mode"] = analysis_mode
                 transit_result["chart_signature"] = chart_signature
