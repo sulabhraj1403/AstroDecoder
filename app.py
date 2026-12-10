@@ -1427,8 +1427,19 @@ def correlate_transit_windows_with_dasha(
                 "dasha_level_scores": level_results,
             })
 
+    # Rank lexicographically: transit activation is the primary criterion.
+    # Dasha activation (D1 + D9 + Venus/Rahu/Moon bonuses) breaks transit-score ties.
+    # In Dasha-only mode all transit scores are zero, so Dasha points determine rank.
     correlated.sort(key=lambda item: (
-        -item["total_score"], -item["transit_score"], item["start_datetime"]
+        -item["transit_score"],
+        -(
+            item["d1_dasha_score"]
+            + item["d9_score"]
+            + item["venus_bonus"]
+            + item["rahu_bonus"]
+            + item["moon_bonus"]
+        ),
+        item["start_datetime"],
     ))
     return correlated
 
@@ -2166,6 +2177,11 @@ if result:
                     "D9 Dasha breakdown": d9_text,
                     "Transit activations": activation_text,
                 })
+            st.caption(
+                "Ranking priority: highest transit score first; when transit scores tie, "
+                "higher D1/D9 Dasha activation plus Karaka bonuses ranks first. "
+                "In Dasha-only mode, Dasha points determine the ranking."
+            )
             st.dataframe(display_rows, use_container_width=True, hide_index=True)
             if len(correlated_windows) > 40:
                 st.caption(
