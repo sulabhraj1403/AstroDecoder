@@ -1012,7 +1012,7 @@ def _forecast_end_date(start_date, years):
 
 
 def calculate_marriage_transit_windows(
-    natal_positions, natal_ascendant, start_date, years=5, minimum_score=3
+    natal_positions, natal_ascendant, start_date, years=5, minimum_score=3, end_date=None
 ):
     """Score Saturn/Jupiter sign-based activations of five natal marriage factors.
 
@@ -1050,7 +1050,11 @@ def calculate_marriage_transit_windows(
     ]
 
     transit_planets = (("Saturn", swe.SATURN), ("Jupiter", swe.JUPITER))
-    end_date = _forecast_end_date(start_date, years)
+    # An explicit end_date enables arbitrary user-selected date ranges.
+    # Keep years as a backwards-compatible fallback for older callers.
+    end_date = end_date or _forecast_end_date(start_date, years)
+    if end_date < start_date:
+        raise ValueError("End date must be on or after the start date.")
     daily = []
     current = start_date
 
@@ -1137,7 +1141,7 @@ def calculate_marriage_transit_windows(
         "windows": windows,
         "start_date": start_date,
         "end_date": end_date,
-        "years": int(years),
+        "years": (end_date - start_date).days / 365.25,
         "minimum_score": int(minimum_score),
         "first_lord": first_lord,
         "seventh_lord": seventh_lord,
@@ -1968,36 +1972,43 @@ if result:
     st.divider()
     st.subheader("Marriage timing — transit + Vimshottari + D9 method")
     st.caption(
-        "AstroDecoder scans forward from the selected date and scores Saturn and Jupiter "
-        "against D1 marriage factors, then correlates each qualifying period with the running Vimshottari lords and their D9 links."
+        "AstroDecoder scans the entire date range you select and scores Saturn and Jupiter "
+        "against D1 marriage factors, then correlates each qualifying period with the running Vimshottari lords and their D1/D9 links."
     )
-    transit_col1, transit_col2, transit_col3 = st.columns([1.2, 1, 1.2])
+    default_end = _forecast_end_date(india_today, 5)
+    transit_col1, transit_col2 = st.columns([1.7, 1])
     with transit_col1:
-        transit_start = st.date_input(
-            "Start date", value=india_today, key="marriage_transit_start"
+        selected_range = st.date_input(
+            "Marriage analysis date range",
+            value=(india_today, default_end),
+            key="marriage_transit_date_range",
+            help="Choose any start and end dates. AstroDecoder scans every day in this inclusive range and correlates transit windows with Vimshottari MD/AD/PD periods.",
         )
     with transit_col2:
-        transit_years = st.selectbox(
-            "Forecast length", options=[1, 2, 3, 5, 7, 10], index=3,
-            format_func=lambda value: f"{value} year" if value == 1 else f"{value} years",
-            key="marriage_transit_years",
-        )
-    with transit_col3:
         transit_minimum = st.slider(
-            "Minimum score", min_value=1, max_value=20, value=3,
+            "Minimum transit score", min_value=1, max_value=20, value=3,
             help="Only periods reaching this many D1 Saturn/Jupiter transit points are included before Dasha and D9 scoring.",
             key="marriage_transit_minimum",
         )
 
+    if isinstance(selected_range, (tuple, list)) and len(selected_range) == 2:
+        transit_start, transit_end = selected_range
+    else:
+        transit_start = selected_range
+        transit_end = None
+    range_ready = transit_end is not None
+    if not range_ready:
+        st.info("Select both a start date and an end date to run the marriage analysis.")
+
     if st.button(
         "Find possible marriage periods", type="primary", use_container_width=True,
-        key="find_marriage_transit_periods",
+        key="find_marriage_transit_periods", disabled=not range_ready,
     ):
         try:
             with st.spinner("Scanning Saturn and Jupiter transits..."):
                 transit_result = calculate_marriage_transit_windows(
                     result["positions"], result["ascendant"], transit_start,
-                    years=transit_years, minimum_score=transit_minimum,
+                    minimum_score=transit_minimum, end_date=transit_end,
                 )
                 dasha_timeline = calculate_vimshottari_timeline(
                     result["positions"]["Moon"]["longitude"],
