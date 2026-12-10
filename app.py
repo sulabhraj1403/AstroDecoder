@@ -545,9 +545,11 @@ def _call_openai_compatible_ai(provider, api_key, prompt):
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.25,
-        # A larger completion budget reduces the chance that a reasoning model
-        # spends the entire allowance before producing its visible answer.
-        "max_tokens": 1000 if provider == "Groq" else 1400,
+        # GPT-OSS uses some completion tokens for internal reasoning. Keep its
+        # effort low and reserve enough completion capacity for visible synthesis.
+        # The compact prompt is capped separately to stay within the 8K on-demand TPM.
+        "max_completion_tokens": 2400 if provider == "Groq" else 1400,
+        **({"reasoning_effort": "low"} if provider == "Groq" else {}),
         "stream": False,
     }
     request = urllib.request.Request(
@@ -1840,7 +1842,7 @@ def build_ai_marriage_window_prompt(chart, ranked_periods, start_date, end_date)
 
     # Groq tier reports an 8,000 TPM ceiling. Keep this request conservatively
     # below it; never silently discard rows to make the prompt fit.
-    max_prompt_chars = 14000
+    max_prompt_chars = 12000
     if len(prompt) > max_prompt_chars:
         raise RuntimeError(
             f"The complete ranked dataset contains {len(result_lines)} rows and needs "
