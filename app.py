@@ -2280,7 +2280,8 @@ if result:
                 nakshatra_text = " | ".join(
                     f"{', '.join(item['sources'])} → {item['nakshatra_lord']} "
                     f"(for {', '.join(item['nakshatras'])}): "
-                    f"D1 +{item['d1_score']}, D9 +{item['d9_score']}; "
+                    f"D1 +{item['d1_score']} ({'; '.join(item['d1_details'])}); "
+                    f"D9 +{item['d9_score']} ({'; '.join(item['d9_details'])}); "
                     + (f"already active as {', '.join(item['active_as'])}" if item["active_as"] else "scored separately")
                     for item in window["nakshatra_lord_results"]
                 )
