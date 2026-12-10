@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timezone, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from io import BytesIO
 from html import escape
@@ -990,6 +990,160 @@ def build_d1(julian_day, latitude, longitude):
     return positions, ascendant
 
 
+
+def parashari_aspect_signs(transit_planet, transit_sign_index):
+    """Return the whole-sign destinations of Saturn/Jupiter Parashari aspects."""
+    if transit_planet == "Jupiter":
+        offsets = (4, 6, 8)  # 5th, 7th and 9th signs counted inclusively
+    elif transit_planet == "Saturn":
+        offsets = (2, 6, 9)  # 3rd, 7th and 10th signs counted inclusively
+    else:
+        return set()
+    return {(transit_sign_index + offset) % 12 for offset in offsets}
+
+
+def _forecast_end_date(start_date, years):
+    """Add whole calendar years, handling leap-day starts safely."""
+    try:
+        return date(start_date.year + int(years), start_date.month, start_date.day)
+    except ValueError:
+        # A February 29 start rolls to February 28 in a non-leap end year.
+        return date(start_date.year + int(years), 2, 28)
+
+
+def calculate_marriage_transit_windows(
+    natal_positions, natal_ascendant, start_date, years=5, minimum_score=3
+):
+    """Score Saturn/Jupiter sign-based activations of five natal marriage factors.
+
+    Each transit-planet/target pair scores +2 when transiting the target's
+    natal sign, or +1 when making its Parashari whole-sign aspect to that sign.
+    The five targets are the 1st house, 7th house, 1st lord, 7th lord and Venus.
+    """
+    swe.set_sid_mode(swe.SIDM_LAHIRI)
+    flags = swe.FLG_MOSEPH | swe.FLG_SIDEREAL | swe.FLG_SPEED
+    asc_sign = int(natal_ascendant["sign_index"])
+    seventh_sign = (asc_sign + 6) % 12
+    first_lord = SIGN_LORDS[RASHIS[asc_sign]]
+    seventh_lord = SIGN_LORDS[RASHIS[seventh_sign]]
+
+    required_planets = (first_lord, seventh_lord, "Venus")
+    missing = [name for name in required_planets if name not in natal_positions]
+    if missing:
+        raise ValueError("Natal chart is missing required planet(s): " + ", ".join(missing))
+
+    targets = [
+        {"key": "house_1", "label": "1st house", "sign_index": asc_sign},
+        {"key": "house_7", "label": "7th house", "sign_index": seventh_sign},
+        {
+            "key": "lord_1", "label": f"1st lord ({first_lord})",
+            "sign_index": int(natal_positions[first_lord]["sign_index"]),
+        },
+        {
+            "key": "lord_7", "label": f"7th lord ({seventh_lord})",
+            "sign_index": int(natal_positions[seventh_lord]["sign_index"]),
+        },
+        {
+            "key": "venus", "label": "Venus",
+            "sign_index": int(natal_positions["Venus"]["sign_index"]),
+        },
+    ]
+
+    transit_planets = (("Saturn", swe.SATURN), ("Jupiter", swe.JUPITER))
+    end_date = _forecast_end_date(start_date, years)
+    daily = []
+    current = start_date
+
+    while current <= end_date:
+        jd = swe.julday(
+            current.year, current.month, current.day, 6.5, swe.GREG_CAL  # 12:00 noon India time (UTC+5:30)
+        )
+        score = 0
+        activations = []
+        transit_signs = {}
+        retrograde = {}
+
+        for transit_name, planet_id in transit_planets:
+            values = swe.calc_ut(jd, planet_id, flags)[0]
+            transit_longitude = float(values[0]) % 360.0
+            speed = float(values[3]) if len(values) > 3 else 0.0
+            transit_sign = int(transit_longitude // 30.0)
+            transit_signs[transit_name] = transit_sign
+            retrograde[transit_name] = speed < 0
+            aspect_signs = parashari_aspect_signs(transit_name, transit_sign)
+
+            for target in targets:
+                target_sign = target["sign_index"]
+                if transit_sign == target_sign:
+                    points = 2
+                    method = "over"
+                elif target_sign in aspect_signs:
+                    points = 1
+                    method = "aspects"
+                else:
+                    continue
+
+                score += points
+                activations.append({
+                    "key": f"{transit_name}:{target['key']}:{method}",
+                    "planet": transit_name,
+                    "target": target["label"],
+                    "method": method,
+                    "points": points,
+                    "target_sign": RASHIS[target_sign],
+                })
+
+        daily.append({
+            "date": current,
+            "score": score,
+            "activations": activations,
+            "transit_signs": transit_signs,
+            "retrograde": retrograde,
+        })
+        current += timedelta(days=1)
+
+    # Combine consecutive dates only when the same factors remain active and
+    # both transit planets remain in the same Rashis.
+    windows = []
+    active_days = [item for item in daily if item["score"] >= int(minimum_score)]
+    for item in active_days:
+        signature = (
+            item["score"],
+            tuple(item["transit_signs"].items()),
+            tuple(a["key"] for a in item["activations"]),
+        )
+        if windows and windows[-1]["_signature"] == signature and (
+            item["date"] - windows[-1]["end_date"]
+        ).days == 1:
+            windows[-1]["end_date"] = item["date"]
+        else:
+            windows.append({
+                "start_date": item["date"],
+                "end_date": item["date"],
+                "score": item["score"],
+                "activations": item["activations"],
+                "transit_signs": {
+                    name: RASHIS[index]
+                    for name, index in item["transit_signs"].items()
+                },
+                "retrograde_at_start": item["retrograde"],
+                "_signature": signature,
+            })
+
+    for window in windows:
+        window.pop("_signature", None)
+    windows.sort(key=lambda item: (-item["score"], item["start_date"]))
+    return {
+        "windows": windows,
+        "start_date": start_date,
+        "end_date": end_date,
+        "years": int(years),
+        "minimum_score": int(minimum_score),
+        "first_lord": first_lord,
+        "seventh_lord": seventh_lord,
+        "targets": targets,
+    }
+
 def draw_north_indian_chart(positions, ascendant, chart_title="D1\nRASHI"):
     """Draw a North Indian chart with the planet degrees inside each cell."""
     fig, ax = plt.subplots(figsize=(9.0, 9.0), dpi=200)
@@ -1484,7 +1638,106 @@ if result:
     if st.session_state.get("planet_prediction_chart_signature") != chart_signature:
         st.session_state.pop("single_planet_prediction", None)
         st.session_state.pop("single_planet_prediction_error", None)
+        st.session_state.pop("marriage_transit_result", None)
         st.session_state["planet_prediction_chart_signature"] = chart_signature
+
+    st.divider()
+    st.subheader("Marriage timing — Saturn & Jupiter transit method")
+    st.caption(
+        "AstroDecoder scans forward from the selected date and scores Saturn and Jupiter "
+        "against the D1 1st house, 7th house, 1st lord, 7th lord and Venus."
+    )
+    transit_col1, transit_col2, transit_col3 = st.columns([1.2, 1, 1.2])
+    india_today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    with transit_col1:
+        transit_start = st.date_input(
+            "Start date", value=india_today, key="marriage_transit_start"
+        )
+    with transit_col2:
+        transit_years = st.selectbox(
+            "Forecast length", options=[1, 2, 3, 5, 7, 10], index=3,
+            format_func=lambda value: f"{value} year" if value == 1 else f"{value} years",
+            key="marriage_transit_years",
+        )
+    with transit_col3:
+        transit_minimum = st.slider(
+            "Minimum score", min_value=1, max_value=20, value=3,
+            help="Only periods reaching this many combined points are displayed.",
+            key="marriage_transit_minimum",
+        )
+
+    if st.button(
+        "Find possible marriage periods", type="primary", use_container_width=True,
+        key="find_marriage_transit_periods",
+    ):
+        try:
+            with st.spinner("Scanning Saturn and Jupiter transits..."):
+                transit_result = calculate_marriage_transit_windows(
+                    result["positions"], result["ascendant"], transit_start,
+                    years=transit_years, minimum_score=transit_minimum,
+                )
+            transit_result["chart_signature"] = chart_signature
+            st.session_state["marriage_transit_result"] = transit_result
+        except Exception as exc:
+            st.error(f"Could not calculate marriage transit periods: {exc}")
+            st.session_state.pop("marriage_transit_result", None)
+
+    transit_result = st.session_state.get("marriage_transit_result")
+    if transit_result and transit_result.get("chart_signature") == chart_signature:
+        st.caption(
+            f"Scanned {transit_result['start_date'].strftime('%d %b %Y')} to "
+            f"{transit_result['end_date'].strftime('%d %b %Y')} · "
+            f"1st lord: {transit_result['first_lord']} · "
+            f"7th lord: {transit_result['seventh_lord']} · "
+            f"D1 Ascendant: {result['ascendant']['sign']}"
+        )
+        transit_windows = transit_result["windows"]
+        if not transit_windows:
+            st.info(
+                "No periods reached the selected minimum score. Lower the minimum score "
+                "or extend the forecast length."
+            )
+        else:
+            highest_score = max(window["score"] for window in transit_windows)
+            st.metric("Highest transit activation", f"{highest_score} / 20 points")
+            display_rows = []
+            for rank, window in enumerate(transit_windows[:30], start=1):
+                activation_text = "; ".join(
+                    f"{activation['planet']} {activation['method']} "
+                    f"{activation['target']} (+{activation['points']})"
+                    for activation in window["activations"]
+                )
+                display_rows.append({
+                    "Rank": rank,
+                    "From": window["start_date"].strftime("%d %b %Y"),
+                    "To": window["end_date"].strftime("%d %b %Y"),
+                    "Score": f"{window['score']} / 20",
+                    "Transit signs": (
+                        f"Saturn: {window['transit_signs']['Saturn']} · "
+                        f"Jupiter: {window['transit_signs']['Jupiter']}"
+                    ),
+                    "Activations": activation_text,
+                })
+            st.dataframe(display_rows, use_container_width=True, hide_index=True)
+            if len(transit_windows) > 30:
+                st.caption(
+                    f"Showing the 30 highest-scoring windows out of {len(transit_windows)} qualifying windows."
+                )
+            with st.expander("How the marriage-timing score is calculated"):
+                st.markdown(
+                    "- **+2 points:** Saturn or Jupiter transits the same Rashi as a target.\n"
+                    "- **+1 point:** Saturn or Jupiter aspects the target's Rashi by Parashari Graha Drishti.\n"
+                    "- **Targets:** D1 1st house, D1 7th house, 1st lord, 7th lord and Venus.\n"
+                    "- **Saturn aspects:** 3rd, 7th and 10th signs from its transit Rashi.\n"
+                    "- **Jupiter aspects:** 5th, 7th and 9th signs from its transit Rashi.\n"
+                    "- Each of the five target factors is scored separately; duplicate sign placements can therefore activate more than one named factor."
+                )
+        st.warning(
+            "This is a rule-based astrological screening method, not a verified probability or a guarantee "
+            "of marriage. It uses whole-sign Rashi occupation and Parashari sign aspects, so windows "
+            "are broad transit periods rather than exact event dates. It does not yet include Dasha, "
+            "Navamsa, or other marriage indicators."
+        )
 
     st.divider()
     st.subheader("Explore each planet individually")
