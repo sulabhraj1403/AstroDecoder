@@ -1712,6 +1712,79 @@ def correlate_transit_windows_with_dasha(transit_windows, scored_dasha_periods):
     return correlated
 
 
+def build_ai_marriage_window_prompt(chart, ranked_periods, start_date, end_date):
+    """Prepare only calculated Dasha/transit evidence for Groq's 6–12 month synthesis."""
+    d1_lines = [
+        f"{planet}: {p['sign']} (D1 house {p['house']})"
+        for planet, p in chart["positions"].items()
+    ]
+    d9_lines = [
+        f"{planet}: {p['sign']} (D9 house {p['house']})"
+        for planet, p in chart["d9_positions"].items()
+    ]
+    evidence = []
+    for index, item in enumerate(ranked_periods[:24], start=1):
+        dasha_summary = (
+            f"MD {item['mahadasha']} / AD {item['antardasha']} / "
+            f"PD {item.get('pratyantardasha', '—')}"
+        )
+        nakshatra_lords = []
+        for nk in item.get("nakshatra_lord_results", []):
+            nakshatra_lords.append(
+                f"{nk['nakshatra_lord']} from {', '.join(nk['sources'])} "
+                f"(D1 {nk['d1_score']}, D9 {nk['d9_score']})"
+            )
+        activations = [
+            f"{a['planet']} {a['method']} {a['target']} (+{a['points']})"
+            for a in item.get("activations", [])[:8]
+        ]
+        evidence.append(
+            f"{index}. {item['start_date'].isoformat()} to {item['end_date'].isoformat()}; "
+            f"{dasha_summary}; transit={item['transit_score']}; "
+            f"D1-Dasha={item['d1_dasha_score']}; D9-Dasha={item['d9_score']}; "
+            f"D1-Nakshatra={item['d1_nakshatra_score']}; "
+            f"D9-Nakshatra={item['d9_nakshatra_score']}; "
+            f"Karaka bonuses Venus={item['venus_bonus']}, Rahu={item['rahu_bonus']}, "
+            f"Moon={item['moon_bonus']}; Dasha total={item['dasha_activation_score']}; "
+            f"transit activations={'; '.join(activations) or 'none'}; "
+            f"Nakshatra-lord links={'; '.join(nakshatra_lords) or 'none'}."
+        )
+
+    return "\n".join([
+        "You are the synthesis layer for AstroDecoder's Vedic marriage-timing screening.",
+        "The program has already calculated all astronomical positions, Vimshottari periods,",
+        "natal Nakshatra lords, D1/D9 links, Saturn/Jupiter transit activations and scores.",
+        "Do NOT recalculate any placements, dates, dashas, aspects or scores.",
+        "The analysis was performed in two stages: FIRST score Vimshottari MD/AD/PD and",
+        "the natal Nakshatra lords of those active Dasha planets; SECOND check Saturn and",
+        "Jupiter transit activation only after the Dasha screening. The ranking prioritizes",
+        "transit score first; Dasha activation breaks ties. Use both methods in your synthesis.",
+        "TASK: From the available evidence, identify ONE approximate continuous period of",
+        "about 6 to 12 months within the selected date range when marriage appears most",
+        "supported by the combined methods. Prefer a period where promising Dasha activation",
+        "and supportive transit activation overlap or occur in a coherent sequence.",
+        "Do not simply pick the single highest-scoring short Pratyantardasha segment if a",
+        "broader 6–12 month window has better combined continuity. Do not extend outside",
+        "the selected dates. If the evidence does not support a credible 6–12 month window,",
+        "say so clearly and give the closest supported interval instead.",
+        "Explain the Mahadasha, Antardasha and Pratyantardasha, relevant Nakshatra lords,",
+        "Saturn/Jupiter transit targets and why the timing overlaps. Mention conflicting",
+        "or weak factors too. Do not state a statistical probability or guarantee marriage.",
+        "Give the result in clear English with: (1) proposed start and end dates,",
+        "(2) a concise explanation, (3) strongest supporting periods/factors, and",
+        "(4) limitations and confidence as strong/moderate/limited relative astrological support.",
+        f"Selected date range: {start_date.isoformat()} to {end_date.isoformat()}.",
+        f"Native: {chart.get('name') or 'Unnamed'}.",
+        f"Birth data: {chart['birth_local'].isoformat()} at {chart['place']}.",
+        f"D1 Ascendant: {chart['ascendant']['sign']}.",
+        f"D9 Ascendant: {chart['d9_ascendant']['sign']}.",
+        "D1 placements: " + "; ".join(d1_lines),
+        "D9 placements: " + "; ".join(d9_lines),
+        "TOP RANKED CALCULATED WINDOWS:",
+        "\n".join(evidence),
+    ])
+
+
 def draw_north_indian_chart(positions, ascendant, chart_title="D1\nRASHI"):
     """Draw a North Indian chart with the planet degrees inside each cell."""
     fig, ax = plt.subplots(figsize=(9.0, 9.0), dpi=200)
