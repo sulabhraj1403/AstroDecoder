@@ -1970,11 +1970,26 @@ if result:
         )
 
     st.divider()
-    st.subheader("Marriage timing — transit + Vimshottari + D9 method")
+    st.subheader("Marriage timing analysis")
     st.caption(
-        "AstroDecoder scans the entire date range you select and scores Saturn and Jupiter "
-        "against D1 marriage factors, then correlates each qualifying period with the running Vimshottari lords and their D1/D9 links."
+        "Choose whether to evaluate Saturn/Jupiter transits, Vimshottari Dasha activation, or both. "
+        "Dasha scoring includes D1 7th-house links, D9 1st/7th-house links and the Venus Karaka bonus."
     )
+    method_col1, method_col2 = st.columns(2)
+    with method_col1:
+        use_transits = st.checkbox(
+            "Use Saturn/Jupiter transit scoring", value=True,
+            key="marriage_use_transits",
+            help="Scores Saturn and Jupiter over/aspecting the five D1 marriage factors.",
+        )
+    with method_col2:
+        use_dasha = st.checkbox(
+            "Use Vimshottari Dasha scoring", value=True,
+            key="marriage_use_dasha",
+            help="Scores MD, AD and PD lords using D1 7th-house links, D9 1st/7th-house links and Venus Karaka bonus.",
+        )
+    analysis_mode = "both" if use_transits and use_dasha else "transit" if use_transits else "dasha" if use_dasha else "none"
+
     default_end = _forecast_end_date(india_today, 5)
     transit_col1, transit_col2 = st.columns([1.7, 1])
     with transit_col1:
@@ -1984,14 +1999,18 @@ if result:
             min_value=date(1800, 1, 1),
             max_value=date(2200, 12, 31),
             key="marriage_transit_date_range",
-            help="Choose any start and end dates. AstroDecoder scans every day in this inclusive range and correlates transit windows with Vimshottari MD/AD/PD periods.",
+            help="Choose any start and end dates. The selected analysis method is evaluated over this inclusive range.",
         )
     with transit_col2:
-        transit_minimum = st.slider(
-            "Minimum transit score", min_value=1, max_value=20, value=3,
-            help="Only periods reaching this many D1 Saturn/Jupiter transit points are included before Dasha and D9 scoring.",
-            key="marriage_transit_minimum",
-        )
+        if use_transits:
+            transit_minimum = st.slider(
+                "Minimum transit score", min_value=1, max_value=20, value=3,
+                help="Only periods reaching this many D1 Saturn/Jupiter transit points are included.",
+                key="marriage_transit_minimum",
+            )
+        else:
+            transit_minimum = 1
+            st.caption("Transit score filter is not used in Dasha-only mode.")
 
     if isinstance(selected_range, (tuple, list)) and len(selected_range) == 2:
         transit_start, transit_end = selected_range
@@ -2001,33 +2020,80 @@ if result:
     range_ready = transit_end is not None
     if not range_ready:
         st.info("Select both a start date and an end date to run the marriage analysis.")
+    if analysis_mode == "none":
+        st.warning("Select at least one method: transit scoring, Vimshottari Dasha scoring, or both.")
 
     if st.button(
         "Find possible marriage periods", type="primary", use_container_width=True,
-        key="find_marriage_transit_periods", disabled=not range_ready,
+        key="find_marriage_transit_periods", disabled=(not range_ready or analysis_mode == "none"),
     ):
         try:
-            with st.spinner("Scanning Saturn and Jupiter transits..."):
-                transit_result = calculate_marriage_transit_windows(
-                    result["positions"], result["ascendant"], transit_start,
-                    minimum_score=transit_minimum, end_date=transit_end,
-                )
-                dasha_timeline = calculate_vimshottari_timeline(
-                    result["positions"]["Moon"]["longitude"],
-                    result["birth_local"],
-                    transit_result["start_date"],
-                    transit_result["end_date"],
-                )
+            with st.spinner("Calculating the selected marriage-timing method..."):
+                first_sign = int(result["ascendant"]["sign_index"])
+                seventh_sign = (first_sign + 6) % 12
+                first_lord = SIGN_LORDS[RASHIS[first_sign]]
+                seventh_lord = SIGN_LORDS[RASHIS[seventh_sign]]
+
+                if use_transits:
+                    transit_result = calculate_marriage_transit_windows(
+                        result["positions"], result["ascendant"], transit_start,
+                        minimum_score=transit_minimum, end_date=transit_end,
+                    )
+                    transit_windows = transit_result["windows"]
+                else:
+                    transit_windows = []
+                    transit_result = {
+                        "windows": [], "start_date": transit_start, "end_date": transit_end,
+                        "years": (transit_end - transit_start).days / 365.25,
+                        "minimum_score": 0, "first_lord": first_lord,
+                        "seventh_lord": seventh_lord, "targets": [],
+                    }
+
+                dasha_timeline = None
+                if use_dasha:
+                    dasha_timeline = calculate_vimshottari_timeline(
+                        result["positions"]["Moon"]["longitude"],
+                        result["birth_local"], transit_start, transit_end,
+                    )
+                    if use_transits:
+                        base_windows = transit_windows
+                    else:
+                        # A single neutral window lets the Dasha engine evaluate every
+                        # MD/AD/PD interval across the full selected range.
+                        base_windows = [{
+                            "start_date": transit_start, "end_date": transit_end,
+                            "score": 0, "activations": [], "transit_signs": {},
+                        }]
+                    correlated_windows = correlate_transit_windows_with_dasha(
+                        base_windows, dasha_timeline,
+                        result["positions"], result["ascendant"],
+                        result["d9_positions"], result["d9_ascendant"],
+                    )
+                else:
+                    # Transit-only results are displayed without artificial Dasha splits.
+                    correlated_windows = []
+                    for window in transit_windows:
+                        start_dt = datetime.combine(window["start_date"], time.min)
+                        end_dt = datetime.combine(window["end_date"] + timedelta(days=1), time.min) - timedelta(microseconds=1)
+                        correlated_windows.append({
+                            "start_datetime": start_dt, "end_datetime": end_dt,
+                            "start_date": window["start_date"], "end_date": window["end_date"],
+                            "mahadasha": "—", "antardasha": "—", "pratyantardasha": "—",
+                            "transit_score": int(window["score"]), "d1_dasha_score": 0,
+                            "d9_score": 0, "venus_bonus": 0, "total_score": int(window["score"]),
+                            "transit_signs": window.get("transit_signs", {}),
+                            "activations": window.get("activations", []), "dasha_level_scores": [],
+                        })
+                    correlated_windows.sort(key=lambda item: (-item["total_score"], item["start_datetime"]))
+
+                transit_result["windows"] = transit_windows
                 transit_result["dasha_timeline"] = dasha_timeline
-                transit_result["correlated_windows"] = correlate_transit_windows_with_dasha(
-                    transit_result["windows"], dasha_timeline,
-                    result["positions"], result["ascendant"],
-                    result["d9_positions"], result["d9_ascendant"],
-                )
-            transit_result["chart_signature"] = chart_signature
-            st.session_state["marriage_transit_result"] = transit_result
+                transit_result["correlated_windows"] = correlated_windows
+                transit_result["analysis_mode"] = analysis_mode
+                transit_result["chart_signature"] = chart_signature
+                st.session_state["marriage_transit_result"] = transit_result
         except Exception as exc:
-            st.error(f"Could not calculate marriage transit periods: {exc}")
+            st.error(f"Could not calculate marriage periods: {exc}")
             st.session_state.pop("marriage_transit_result", None)
 
     transit_result = st.session_state.get("marriage_transit_result")
@@ -2041,31 +2107,33 @@ if result:
         )
         transit_windows = transit_result["windows"]
         correlated_windows = transit_result.get("correlated_windows", [])
-        dasha_timeline = transit_result.get("dasha_timeline", {})
-        start_dasha = get_vimshottari_at(
-            dasha_timeline, datetime.combine(transit_result["start_date"], time(12, 0))
-        )
-        if start_dasha:
-            st.caption(
-                "Vimshottari at forecast start: "
-                f"{start_dasha['mahadasha']} / {start_dasha['antardasha']} / "
-                f"{start_dasha['pratyantardasha']}"
+        dasha_timeline = transit_result.get("dasha_timeline")
+        active_mode = transit_result.get("analysis_mode", "both")
+        if dasha_timeline:
+            start_dasha = get_vimshottari_at(
+                dasha_timeline, datetime.combine(transit_result["start_date"], time(12, 0))
             )
-        if not transit_windows:
-            st.info(
-                "No periods reached the selected minimum transit score. Lower the minimum score "
-                "or extend the forecast length."
-            )
-        elif not correlated_windows:
-            st.info("Transit windows were found, but no matching Dasha intervals were returned.")
+            if start_dasha:
+                st.caption(
+                    "Vimshottari at forecast start: "
+                    f"{start_dasha['mahadasha']} / {start_dasha['antardasha']} / "
+                    f"{start_dasha['pratyantardasha']}"
+                )
+        if not correlated_windows:
+            if active_mode == "transit":
+                st.info("No periods reached the selected minimum transit score. Lower the minimum score or extend the date range.")
+            elif active_mode == "dasha":
+                st.info("No Vimshottari intervals were found in the selected date range.")
+            else:
+                st.info("No transit windows reached the selected minimum score, so no combined periods were found. Lower the minimum score or extend the date range.")
         else:
             best = correlated_windows[0]
             metric_cols = st.columns(5)
-            metric_cols[0].metric("Best combined score", str(best["total_score"]))
-            metric_cols[1].metric("Transit points", str(best["transit_score"]))
-            metric_cols[2].metric("D1 Dasha points", str(best["d1_dasha_score"]))
-            metric_cols[3].metric("D9 Dasha points", str(best["d9_score"]))
-            metric_cols[4].metric("Venus Dasha bonus", str(best["venus_bonus"]))
+            metric_cols[0].metric("Best score", str(best["total_score"]))
+            metric_cols[1].metric("Transit points", str(best["transit_score"]) if active_mode in ("transit", "both") else "Not used")
+            metric_cols[2].metric("D1 Dasha points", str(best["d1_dasha_score"]) if active_mode in ("dasha", "both") else "Not used")
+            metric_cols[3].metric("D9 Dasha points", str(best["d9_score"]) if active_mode in ("dasha", "both") else "Not used")
+            metric_cols[4].metric("Venus Dasha bonus", str(best["venus_bonus"]) if active_mode in ("dasha", "both") else "Not used")
 
             display_rows = []
             for rank, window in enumerate(correlated_windows[:40], start=1):
@@ -2107,7 +2175,7 @@ if result:
                     f"Showing the 40 highest combined-score periods out of {len(correlated_windows)} matching periods."
                 )
 
-            with st.expander("How the combined marriage-timing score is calculated"):
+            with st.expander("How the selected marriage-timing score is calculated"):
                 st.markdown("""**1. D1 Saturn/Jupiter transit score**
 - +2 when Saturn or Jupiter occupies the same Rashi as a D1 target.
 - +1 when it aspects the target Rashi by Parashari Graha Drishti.
@@ -2128,7 +2196,7 @@ if result:
 **4. Venus Dasha bonus**
 - +2 for each Dasha level where Venus is the Mahadasha, Antardasha or Pratyantardasha lord. For example, Venus as Mahadasha lord adds +2; Venus as both MD and AD lord adds +4.
 
-**Combined score = D1 transit points + D1 7th-house Dasha points + D9 points for MD/AD/PD + Venus Dasha bonus.** Each matching Dasha interval is split at exact Pratyantardasha boundaries.
+**Combined score in Both mode = D1 transit points + D1 7th-house Dasha points + D9 points for MD/AD/PD + Venus Dasha bonus.** Each matching Dasha interval is split at exact Pratyantardasha boundaries. In Transit-only mode, only transit points are used. In Dasha-only mode, only D1/D9 Dasha points and Venus bonus are used.
 """)
         st.warning(
             "This is a rule-based astrological screening score, not a statistical probability or a guarantee "
