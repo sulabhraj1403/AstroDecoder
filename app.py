@@ -622,6 +622,154 @@ def _call_openai_compatible_ai(provider, api_key, prompt):
     return answer
 
 
+def _parse_birth_date_value(value):
+    """Parse a birth date; numeric day/month dates follow Indian DD/MM/YYYY order."""
+    value = str(value or "").strip().replace(",", "")
+    if not value:
+        raise ValueError("Birth date is missing.")
+    formats = (
+        "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y",
+        "%d/%m/%y", "%d-%m-%y", "%d.%m.%y",
+        "%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y",
+    )
+    for fmt in formats:
+        try:
+            return datetime.strptime(value, fmt).date()
+        except ValueError:
+            continue
+    raise ValueError(f"Could not understand birth date: {value}")
+
+
+def _parse_birth_time_value(value):
+    """Parse local birth time in 12-hour or 24-hour notation."""
+    value = str(value or "").strip().upper().replace(".", ":")
+    if not value:
+        raise ValueError("Birth time is missing.")
+    formats = ("%H:%M", "%H:%M:%S", "%I:%M %p", "%I:%M:%S %p", "%I %p")
+    for fmt in formats:
+        try:
+            return datetime.strptime(value, fmt).time()
+        except ValueError:
+            continue
+    raise ValueError(f"Could not understand birth time: {value}")
+
+
+def _parse_birth_details_locally(raw_text):
+    """Parse clearly labelled fields without sending the text to an AI provider."""
+    text = str(raw_text or "").strip()
+    if not text:
+        raise ValueError("Paste birth details first.")
+
+    def field(labels):
+        label_pattern = "|".join(labels)
+        match = re.search(
+            rf"(?im)^\s*(?:{label_pattern})\s*[:=]\s*(.*?)\s*$", text
+        )
+        return match.group(1).strip() if match else ""
+
+    name = field(["name", "person", "native"])
+    date_value = field(["date\s+of\s+birth", "birth\s+date", "dob", "date"])
+    time_value = field(["time\s+of\s+birth", "birth\s+time", "time"])
+    place = field(["place\s+of\s+birth", "birthplace", "birth\s+place", "place", "location", "city"])
+
+    if not date_value:
+        date_match = re.search(
+            r"\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|"
+            r"\d{1,2}\s+[A-Za-z]+\s+\d{4}|[A-Za-z]+\s+\d{1,2},?\s+\d{4})\b",
+            text,
+        )
+        date_value = date_match.group(0) if date_match else ""
+    if not time_value:
+        time_match = re.search(
+            r"\b(?:[01]?\d|2[0-3])[:.][0-5]\d(?:[:.][0-5]\d)?\s*(?:AM|PM)?\b",
+            text,
+            re.IGNORECASE,
+        )
+        time_value = time_match.group(0) if time_match else ""
+
+    if not place:
+        place_match = re.search(
+            r"\b(?:birthplace|place\s+of\s+birth|born\s+in|born\s+at)\s*[:=]?\s*"
+            r"([A-Za-z][A-Za-z .'-]*(?:,\s*[A-Za-z][A-Za-z .'-]*){0,4})",
+            text,
+            re.IGNORECASE,
+        )
+        place = place_match.group(1).strip() if place_match else ""
+
+    if not (date_value and time_value and place):
+        missing = []
+        if not date_value:
+            missing.append("date of birth")
+        if not time_value:
+            missing.append("birth time")
+        if not place:
+            missing.append("birthplace")
+        raise ValueError("Could not confidently extract " + ", ".join(missing) + ".")
+
+    return {
+        "name": name,
+        "birth_date": _parse_birth_date_value(date_value),
+        "birth_time": _parse_birth_time_value(time_value),
+        "place": place,
+        "method": "local field extraction",
+    }
+
+
+def parse_birth_details_text(raw_text):
+    """Parse pasted birth details locally first, using Groq only when needed."""
+    try:
+        return _parse_birth_details_locally(raw_text)
+    except ValueError as local_error:
+        api_key = get_ai_api_key("GROQ_API_KEY")
+        if not api_key:
+            raise RuntimeError(
+                f"{local_error} Add GROQ_API_KEY in Streamlit Secrets for free-form "
+                "text, or paste labelled fields: Name, DOB, Time of birth and Place of birth."
+            ) from local_error
+
+    prompt = "\n".join([
+        "Extract birth details from the text below for a Vedic astrology chart calculator.",
+        "Return exactly one JSON object and no Markdown or explanation.",
+        'Required keys: "name", "birth_date", "birth_time", "place".',
+        'birth_date must be ISO YYYY-MM-DD. birth_time must be 24-hour HH:MM local time.',
+        "Preserve the person's stated local birth time; do not convert time zones.",
+        "Preserve the birthplace wording sufficiently to identify its town/city, district, state and country.",
+        "If a field is not explicitly supported by the text, return null for that field. Do not guess.",
+        "For ambiguous numeric dates, prefer the Indian DD/MM/YYYY convention only when context supports India; otherwise return null.",
+        "TEXT TO EXTRACT:",
+        str(raw_text).strip()[:6000],
+    ])
+    answer = _call_openai_compatible_ai("Groq", api_key, prompt)
+    json_match = re.search(r"\{.*\}", answer, re.DOTALL)
+    if not json_match:
+        raise RuntimeError("Groq could not return structured birth details. Try labelled fields.")
+    try:
+        data = json.loads(json_match.group(0))
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Groq returned invalid birth-detail JSON. Try labelled fields.") from exc
+
+    try:
+        name = str(data.get("name") or "").strip()
+        birth_date = _parse_birth_date_value(data.get("birth_date"))
+        birth_time = _parse_birth_time_value(data.get("birth_time"))
+        place = str(data.get("place") or "").strip()
+        if not place:
+            raise ValueError("Birthplace was not found in the pasted text.")
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError(
+            f"Could not validate the extracted birth details: {exc}. "
+            "Please include the date, local time and birthplace clearly."
+        ) from exc
+
+    return {
+        "name": name,
+        "birth_date": birth_date,
+        "birth_time": birth_time,
+        "place": place,
+        "method": "Groq extraction",
+    }
+
+
 def build_single_planet_prompt(chart, planet):
     """Create a concise, isolated 3-4 sentence reading for one D1 placement."""
     p = chart["positions"][planet]
@@ -1871,6 +2019,85 @@ if app_page == "Stored Charts":
             st.error(f"This saved birth profile is incomplete or invalid: {exc}")
     st.stop()
 
+st.markdown("### Paste birth details")
+st.caption(
+    "Paste a short biography or labelled birth details. AstroDecoder extracts the "
+    "name, date, local birth time and birthplace, resolves the location, fills the "
+    "form and calculates D1/D9 automatically."
+)
+pasted_birth_text = st.text_area(
+    "Birth details text",
+    key="pasted_birth_details_text",
+    height=110,
+    placeholder=(
+        "Name: Rajiv Gandhi\n"
+        "Date of birth: 20 August 1944\n"
+        "Time of birth: 06:33 AM\n"
+        "Place of birth: Mumbai, Maharashtra, India"
+    ),
+)
+paste_col, paste_hint_col = st.columns([1, 2])
+with paste_col:
+    parse_and_calculate = st.button(
+        "Extract details and calculate charts",
+        type="primary",
+        use_container_width=True,
+        key="parse_pasted_birth_details",
+        disabled=not pasted_birth_text.strip(),
+    )
+with paste_hint_col:
+    st.caption("Clear labelled fields work without AI. Groq is used only when local extraction cannot identify all required fields.")
+
+if parse_and_calculate:
+    try:
+        parsed_birth = parse_birth_details_text(pasted_birth_text)
+        geoapify_key_for_paste = get_geoapify_api_key()
+        if not geoapify_key_for_paste:
+            raise RuntimeError(
+                "Add GEOAPIFY_API_KEY in Streamlit Cloud Secrets to resolve the birthplace "
+                "to coordinates and timezone."
+            )
+        location_matches = search_places(parsed_birth["place"], geoapify_key_for_paste)
+        if not location_matches:
+            raise RuntimeError(
+                f"Geoapify could not locate '{parsed_birth['place']}'. "
+                "Include a town/city, state and country in the pasted text."
+            )
+        selected_match = location_matches[0]
+        timezone_value = str(selected_match.get("timezone") or "").strip()
+        if not timezone_value:
+            timezone_value = "Asia/Kolkata" if "India" in selected_match["label"] else ""
+        if not timezone_value:
+            raise RuntimeError(
+                f"Could not determine the timezone for {selected_match['label']}. "
+                "Please enter the birth details manually and verify its timezone."
+            )
+        ZoneInfo(timezone_value)
+
+        st.session_state["person_name_input"] = parsed_birth["name"]
+        st.session_state["birth_date_input"] = parsed_birth["birth_date"]
+        st.session_state["birth_time_input"] = parsed_birth["birth_time"]
+        st.session_state["birthplace_query"] = selected_match["label"]
+        st.session_state["selected_birthplace"] = selected_match["label"]
+        st.session_state["birthplace_choice"] = None
+        st.session_state["birthplace_options"] = {selected_match["label"]: selected_match}
+        st.session_state["latitude_input"] = float(selected_match["latitude"])
+        st.session_state["longitude_input"] = float(selected_match["longitude"])
+        st.session_state["timezone_input"] = timezone_value
+        st.session_state["_auto_calculate_pasted_birth"] = True
+        st.session_state["_pasted_birth_notice"] = (
+            f"Extracted using {parsed_birth['method']}; birthplace matched to "
+            f"{selected_match['label']} ({timezone_value})."
+        )
+        st.rerun()
+    except Exception as exc:
+        st.error(f"Could not extract and calculate the pasted birth details: {exc}")
+
+paste_notice = st.session_state.pop("_pasted_birth_notice", None)
+if paste_notice:
+    st.success(paste_notice)
+
+st.divider()
 st.markdown("### Birth details")
 st.caption(
     "Enter the birthplace and its coordinates. For locations in India, "
@@ -1963,8 +2190,9 @@ with c2:
 place = st.session_state.get("selected_birthplace") or place_query.strip()
 submitted = st.button("Calculate D1 + D9 charts", type="primary", use_container_width=True)
 auto_calculate_saved = st.session_state.pop("_auto_calculate_saved_birth", False)
+auto_calculate_pasted = st.session_state.pop("_auto_calculate_pasted_birth", False)
 
-if submitted or auto_calculate_saved:
+if submitted or auto_calculate_saved or auto_calculate_pasted:
     try:
         timezone_name = timezone_name.strip()
         local_zone = ZoneInfo(timezone_name)
