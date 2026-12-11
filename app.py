@@ -794,7 +794,7 @@ def parse_birth_details_text(raw_text):
         "Extract birth details from the text below for a Vedic astrology chart calculator.",
         "Return exactly one JSON object and no Markdown or explanation.",
         'Required keys: "name", "birth_date", "birth_time", "place"; optional "gender".',
-        'gender must be "Male", "Female" or "Not specified". Only identify it if explicitly stated; never infer it from the person's name.',
+        'gender must be "Male", "Female" or "Not specified". Only identify it if explicitly stated; never infer gender from the name.',
         'birth_date must be ISO YYYY-MM-DD. birth_time must be 24-hour HH:MM local time.',
         "Preserve the person's stated local birth time; do not convert time zones.",
         "Preserve the birthplace wording sufficiently to identify its town/city, district, state and country.",
