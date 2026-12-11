@@ -447,93 +447,11 @@ def get_ai_api_key(secret_name):
         key = ""
     return str(key or os.getenv(secret_name, "")).strip()
 
-def call_grok_marriage_analysis(api_key, prompt):
-    """Send the complete marriage-timing dataset to xAI Grok via Responses API."""
-    model = str(os.getenv("XAI_MODEL", "grok-4.7") or "grok-4.7").strip()
-    payload = {
-        "model": model,
-        "input": [
-            {
-                "role": "system",
-                "content": (
-                    "You are a rigorous Vedic astrology timing analyst. "
-                    "Analyse only the calculated chart and period data supplied by AstroDecoder. "
-                    "Do not recalculate planetary positions or invent dates, scores, or missing periods."
-                ),
-            },
-            {"role": "user", "content": prompt},
-        ],
-        "temperature": 0.2,
-        "max_output_tokens": 5200,
-        "store": False,
-    }
-    request = Request(
-        "https://api.x.ai/v1/responses",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "User-Agent": "AstroDecoder/1.0",
-        },
-        method="POST",
-    )
-    try:
-        with urlopen(request, timeout=180) as response:
-            data = json.loads(response.read().decode("utf-8"))
-    except HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:1200]
-        try:
-            parsed = json.loads(detail)
-            error = parsed.get("error", {})
-            if isinstance(error, dict):
-                detail = error.get("message") or error.get("type") or detail
-        except (json.JSONDecodeError, TypeError):
-            pass
-        raise RuntimeError(f"xAI Grok API HTTP {exc.code}: {detail}") from exc
-    except (URLError, TimeoutError) as exc:
-        raise RuntimeError(f"Could not connect to xAI Grok: {exc}") from exc
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise RuntimeError(f"xAI Grok returned unreadable JSON: {exc}") from exc
-
-    if not isinstance(data, dict):
-        raise RuntimeError("xAI Grok returned an unexpected response format.")
-    api_error = data.get("error")
-    if api_error:
-        if isinstance(api_error, dict):
-            detail = api_error.get("message") or str(api_error)
-        else:
-            detail = str(api_error)
-        raise RuntimeError(f"xAI Grok API error: {detail}")
-
-    output_text = data.get("output_text")
-    chunks = [str(output_text)] if output_text else []
-    if not chunks:
-        for item in data.get("output", []) or []:
-            if not isinstance(item, dict):
-                continue
-            for part in item.get("content", []) or []:
-                if not isinstance(part, dict):
-                    continue
-                if part.get("type") in {"output_text", "text"} and part.get("text"):
-                    chunks.append(str(part["text"]))
-    answer = "\n\n".join(chunks).strip()
-
-    status = str(data.get("status") or "")
-    if status and status != "completed":
-        details = data.get("incomplete_details") or {}
-        raise RuntimeError(
-            f"xAI Grok did not complete the analysis (status: {status}; "
-            f"details: {details or 'not supplied'}). Try a shorter forecast range."
-        )
-    if not answer:
-        usage = data.get("usage") or {}
-        raise RuntimeError(
-            "xAI Grok returned no readable analysis text "
-            f"(model: {data.get('model', model)}; status: {status or 'unknown'}; "
-            f"usage: {usage})."
-        )
-    return answer
+def call_groq_marriage_analysis(api_key, prompt):
+    """Run the detailed marriage-timing synthesis through AstroDecoder's existing Groq client."""
+    if not api_key:
+        raise RuntimeError("GROQ_API_KEY was not found in Streamlit Secrets or the environment.")
+    return _call_openai_compatible_ai("Groq", api_key, prompt)
 
 
 
@@ -2398,14 +2316,14 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         "All dates must fall within the supplied forecast range and must be copied from the supplied rows or exact overlaps. Never extrapolate.",
     ])
 
-    # Never silently omit rows. xAI's Responses API can accept a larger detailed prompt;
+    # Never silently omit rows. Groq's existing 8K on-demand token budget requires a compact prompt;
     # the guard still prevents unexpectedly huge requests or accidental runaway payloads.
-    max_prompt_chars = 65000
+    max_prompt_chars = 18000
     if len(prompt) > max_prompt_chars:
         raise RuntimeError(
             f"The complete timeline contains {len(dasha_lines)} Dasha rows, "
             f"{len(transit_lines)} transit rows and {len(prompt):,} prompt characters, "
-            f"above the {max_prompt_chars:,}-character safety limit. No rows were omitted. "
+            f"above the {max_prompt_chars:,}-character Groq prompt limit. No rows were omitted. "
             "Choose a shorter forecast range and run the analysis again."
         )
     return prompt
@@ -3483,41 +3401,41 @@ if result:
         }, sort_keys=True)
 
         if active_mode == "both":
-            st.markdown("#### Detailed Grok marriage-window analysis")
+            st.markdown("#### Detailed Groq marriage-window analysis")
             st.caption(
-                "Grok reviews the full chronological Dasha and transit datasets, detects repeated factors across separated periods, "
+                "Groq reviews the full chronological Dasha and transit datasets, detects repeated factors across separated periods, "
                 "and distinguishes a continuous window from a broader recurring phase with gaps."
             )
             if st.button(
-                "Ask Grok to analyse the full marriage timeline",
+                "Ask Groq to analyse the full marriage timeline",
                 type="primary",
                 use_container_width=True,
                 key="ask_grok_marriage_window",
                 disabled=not (dasha_periods or transit_windows),
             ):
-                xai_key = get_ai_api_key("GROK_API_KEY")
-                if not xai_key:
-                    st.error("Add GROK_API_KEY in Streamlit Cloud Secrets to use Grok marriage analysis.")
+                groq_key = get_ai_api_key("GROQ_API_KEY")
+                if not groq_key:
+                    st.error("Add GROQ_API_KEY in Streamlit Cloud Secrets to use Groq marriage analysis.")
                 else:
                     try:
                         prompt = build_ai_marriage_window_prompt(
                             result, dasha_periods, transit_windows,
                             transit_result["start_date"], transit_result["end_date"],
                         )
-                        with st.spinner("Grok is comparing all Dasha periods, transit windows, recurring factors and gaps..."):
-                            ai_text = call_grok_marriage_analysis(xai_key, prompt)
+                        with st.spinner("Groq is comparing all Dasha periods, transit windows, recurring factors and gaps..."):
+                            ai_text = call_groq_marriage_analysis(groq_key, prompt)
                         st.session_state["marriage_ai_window_result"] = {
                             "signature": ai_analysis_signature,
                             "text": ai_text,
                         }
                     except RuntimeError as exc:
-                        st.error(f"Grok marriage-window analysis failed: {exc}")
+                        st.error(f"Groq marriage-window analysis failed: {exc}")
 
             ai_result = st.session_state.get("marriage_ai_window_result")
             if ai_result and ai_result.get("signature") == ai_analysis_signature:
                 st.markdown(ai_result["text"])
         else:
-            st.caption("Detailed Grok marriage-window synthesis is available when both Dasha and transit analysis are selected.")
+            st.caption("Detailed Groq marriage-window synthesis is available when both Dasha and transit analysis are selected.")
 
         with st.expander("How the selected marriage-timing score is calculated"):
             st.markdown("""**1. D1 Saturn/Jupiter transit score**
@@ -3566,7 +3484,7 @@ if result:
     st.subheader("Explore each planet individually")
     st.caption(
         "Select a planet. AstroDecoder searches the bundled Rashi Chakra Vidhanam text for relevant planet, "
-        "D1 sign and house passages, then asks xAI Grok to predict using those excerpts only."
+        "D1 sign and house passages, then asks Groq to predict using those excerpts only."
     )
     planet_names = list(result["positions"].keys())
     # Three columns keep the planet selectors compact and easy to scan.
