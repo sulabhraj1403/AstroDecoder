@@ -1309,7 +1309,7 @@ def calculate_marriage_transit_windows(
     # Combine consecutive dates only when the same factors remain active and
     # both transit planets remain in the same Rashis.
     windows = []
-    active_days = [item for item in daily if item["score"] >= int(minimum_score)]
+    active_days = [item for item in daily if item["score"] > 0]
     for item in active_days:
         signature = (
             item["score"],
@@ -1320,6 +1320,7 @@ def calculate_marriage_transit_windows(
             item["date"] - windows[-1]["end_date"]
         ).days == 1:
             windows[-1]["end_date"] = item["date"]
+            windows[-1]["score"] += item["score"]
         else:
             windows.append({
                 "start_date": item["date"],
@@ -1336,7 +1337,12 @@ def calculate_marriage_transit_windows(
 
     for window in windows:
         window.pop("_signature", None)
-    # Rank by daily points first, then by longer duration; earlier start breaks full ties.
+    # Window score is the accumulated total across its full duration.
+    # Apply the minimum after aggregation, then rank by total points and duration.
+    windows = [
+        window for window in windows
+        if int(window["score"]) >= int(minimum_score)
+    ]
     windows.sort(key=lambda item: (
         -int(item["score"]),
         -(item["end_date"] - item["start_date"]).days,
@@ -2013,13 +2019,10 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         "Only after both MD and AD pass, use PD as the final level to refine or strengthen the timing.",
         "Within eligible D entries, rank Mahadasha priority score first, Antardasha second, Pratyantardasha third, then earlier start date. Aggregate total cannot override this hierarchy.",
         "Never choose an X entry as a marriage date window. If there are no D entries, the Dasha-based window must be Not identified.",
-        "Transit score is the raw daily total of Saturn/Jupiter points for that window; it is NOT accumulated across the window duration.",
-        "Transit windows are ranked by two criteria: daily Saturn/Jupiter points first (descending), then duration in days (descending).",
-        "A window with more daily points ranks above one with fewer points; when point totals tie, the longer window ranks higher.",
-        "Thus a window that has both higher daily points and longer duration must rank above a window that has lower points and shorter duration.",
-        "Earlier start date is the final tie-breaker when both daily points and duration are equal.",
+        "Each transit window score is the accumulated sum of all daily Saturn/Jupiter activation points across every date in that window.",
+        "Transit points are not a per-day rate or average. Longer windows accumulate points for each active day.",
+        "Rank transit windows by accumulated total points descending, then duration in days descending, then earlier start date.",
         "The first transit entry T1 is therefore the highest-ranked transit window. You MUST use T1 as the transit-based window.",
-        "Duration is a secondary ranking factor only; do not let a longer low-points window outrank a higher-points window.",
         "Then compare the date ranges qualitatively: identify agreement, overlap, sequence,",
         "and disagreement between the two independent methods. Both methods have equal status",
         "as separate evidence streams; one does not break ties in the other.",
@@ -2036,11 +2039,11 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         "D9 natal placements (planet:sign/whole-sign house): " + d9_placements,
         f"DASHA DATASET: {eligible_rank} eligible periods (D entries) and {blocked_rank} blocked periods (X entries). Eligible entries are sorted by MD, then AD, then PD score descending, then start date.",
         "\n".join(dasha_lines),
-        f"TRANSIT DATASET: {len(transit_lines)} windows, already sorted by transit score descending, date ascending.",
+        f"TRANSIT DATASET: {len(transit_lines)} windows, already sorted by accumulated total points descending, duration descending, then start date.",
         "\n".join(transit_lines),
         "PREDICTION TASK: Analyse both complete datasets internally, keeping Dasha and transit scoring independent.",
         "Choose the strongest Dasha date window by copying the dates from D1, the first eligible D entry. If no D entry exists, output Not identified. Never use an X entry; a high PD score cannot override an MD or AD gate failure.",
-        "For the transit-based date window, copy the dates of the pre-ranked first entry T1, ranked by daily points descending and then duration descending.",
+        "For the transit-based date window, copy the dates of the pre-ranked first entry T1, ranked by accumulated total points across the whole window, then duration.",
         "Then provide an overall date window only when the two methods show a meaningful agreement or sequence. Do not force agreement or invent dates when they conflict.",
         "STRICT OUTPUT FORMAT — output exactly these three lines and nothing else:",
         "Dasha-based window: DD Month YYYY – DD Month YYYY (or Not identified)",
@@ -2898,8 +2901,8 @@ if result:
     with transit_col2:
         if use_transits:
             transit_minimum = st.slider(
-                "Minimum transit score", min_value=1, max_value=20, value=3,
-                help="Only periods reaching this many D1 Saturn/Jupiter transit points are included.",
+                "Minimum total transit points per window", min_value=1, max_value=500, value=3,
+                help="Only completed windows whose accumulated total reaches this many D1 Saturn/Jupiter transit points are included.",
                 key="marriage_transit_minimum",
             )
         else:
@@ -3073,13 +3076,13 @@ if result:
 
         if active_mode in ("transit", "both"):
             st.markdown("#### Saturn/Jupiter transit analysis")
-            st.caption("Ranked by daily Saturn/Jupiter points (highest first), then longest duration among equal point scores. Earlier start date breaks full ties. Dasha scores are not used here.")
+            st.caption("Ranked by accumulated Saturn/Jupiter points across each complete window (highest total first), then longest duration. Earlier start date breaks full ties. There is no per-day score. Dasha scores are not used here.")
             if not transit_windows:
                 st.info("No transit windows reached the selected minimum score. Lower the minimum score or extend the date range.")
             else:
                 best_transit = transit_windows[0]
                 transit_cols = st.columns(2)
-                transit_cols[0].metric("Top transit score", str(best_transit["score"]))
+                transit_cols[0].metric("Top transit total points", str(best_transit["score"]))
                 transit_cols[1].metric(
                     "Top transit window",
                     f"{best_transit['start_date']:%d %b %Y} – {best_transit['end_date']:%d %b %Y}",
@@ -3095,7 +3098,7 @@ if result:
                         "Transit rank": rank,
                         "From": window["start_date"].strftime("%d %b %Y"),
                         "To": window["end_date"].strftime("%d %b %Y"),
-                        "Transit points per day": window["score"],
+                        "Transit total points": window["score"],
                         "Duration (days)": (window["end_date"] - window["start_date"]).days + 1,
                         "Saturn sign": window.get("transit_signs", {}).get("Saturn", "—"),
                         "Jupiter sign": window.get("transit_signs", {}).get("Jupiter", "—"),
@@ -3180,7 +3183,7 @@ if result:
 
 **Dasha permission hierarchy:** the Mahadasha lord must first score at least 2 points. The Antardasha lord must independently reach the same threshold. If either fails, the period is blocked; a high Pratyantardasha score cannot create a marriage result. Only after both MD and AD pass is the Pratyantardasha used to refine timing. Among eligible periods, scores are ranked MD first, then AD, then PD; start date breaks a complete tie. Aggregate total is reference only.
 
-**The two methods are scored and ranked independently.** Transit windows rank by daily Saturn/Jupiter points descending, then duration descending, with earlier start date as the final tie-breaker. Dasha ranking uses D1/D9 links for active MD/AD/PD lords, natal Nakshatra-lord links and Venus/Jupiter/Rahu/Moon Dasha bonuses, prioritised MD > AD > PD. When both methods are selected, Groq reviews the two separate datasets, compares their timing qualitatively, and provides independent findings plus an overall synthesis. No cross-method score or tie-breaker is used.
+**The two methods are scored and ranked independently.** Transit window points are accumulated across the full duration (not expressed per day) and ranked by total points descending, then duration descending, with earlier start date as the final tie-breaker. Dasha ranking uses D1/D9 links for active MD/AD/PD lords, natal Nakshatra-lord links and Venus/Jupiter/Rahu/Moon Dasha bonuses, prioritised MD > AD > PD. When both methods are selected, Groq reviews the two separate datasets, compares their timing qualitatively, and provides independent findings plus an overall synthesis. No cross-method score or tie-breaker is used.
 """)
         st.warning(
             "This is a rule-based astrological screening score, not a statistical probability or a guarantee "
