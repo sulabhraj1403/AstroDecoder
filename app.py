@@ -1944,7 +1944,7 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
 
     # Keep the complete two-stream dataset inside a conservative on-demand TPM budget.
     # Never silently truncate either method's rows.
-    max_prompt_chars = 12000
+    max_prompt_chars = 14000
     if len(prompt) > max_prompt_chars:
         raise RuntimeError(
             f"The separate complete datasets contain {len(dasha_lines)} Dasha periods and "
