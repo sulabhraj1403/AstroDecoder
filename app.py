@@ -2532,61 +2532,155 @@ if result:
         f"Complete cycle: {full_vimshottari['cycle_start']:%d %b %Y} to "
         f"{full_vimshottari['cycle_end']:%d %b %Y} · "
         f"{full_vimshottari['cycle_years']:.0f} Vimshottari years. "
-        "The first Mahadasha may begin before birth; its unexpired balance at birth is included."
+        "Select a row to open the next level; only one Dasha table is shown at a time."
     )
-    mahadasha_rows = []
-    for rank, period in enumerate(full_vimshottari["mahadashas"], start=1):
-        status = []
-        if period["active_at_birth"]:
-            status.append("Running at birth")
-        if period["active_now"]:
-            status.append("Current")
-        mahadasha_rows.append({
-            "Sequence": rank,
-            "Mahadasha": period["lord"],
-            "Start": period["start"].strftime("%d %b %Y %H:%M"),
-            "End": period["end"].strftime("%d %b %Y %H:%M"),
-            "Full duration (years)": period["years"],
-            "Status": " · ".join(status) if status else "",
-        })
-    st.dataframe(mahadasha_rows, use_container_width=True, hide_index=True)
 
-    with st.expander("Full Antardasha sequence — all 81 periods"):
-        antardasha_rows = []
-        for rank, period in enumerate(full_vimshottari["antardashas"], start=1):
+    if "vim_sequence_level" not in st.session_state:
+        st.session_state["vim_sequence_level"] = "md"
+    selected_md = st.session_state.get("vim_sequence_selected_md")
+    selected_ad = st.session_state.get("vim_sequence_selected_ad")
+
+    if st.session_state["vim_sequence_level"] == "md":
+        st.markdown("#### Mahadasha sequence")
+        md_rows = []
+        for rank, period in enumerate(full_vimshottari["mahadashas"], start=1):
             status = []
             if period["active_at_birth"]:
-                status.append("At birth")
+                status.append("Running at birth")
             if period["active_now"]:
                 status.append("Current")
-            antardasha_rows.append({
-                "Sequence": rank,
-                "Mahadasha": period["mahadasha"],
-                "Antardasha": period["lord"],
+            md_rows.append({
+                "No.": rank,
+                "Mahadasha": period["lord"],
                 "Start": period["start"].strftime("%d %b %Y %H:%M"),
                 "End": period["end"].strftime("%d %b %Y %H:%M"),
+                "Duration (years)": period["years"],
                 "Status": " · ".join(status) if status else "",
             })
-        st.dataframe(antardasha_rows, use_container_width=True, hide_index=True)
 
-    with st.expander("Full Pratyantardasha sequence — all 729 periods"):
-        pratyantardasha_rows = []
-        for rank, period in enumerate(full_vimshottari["pratyantardashas"], start=1):
-            status = []
-            if period["active_at_birth"]:
-                status.append("At birth")
-            if period["active_now"]:
-                status.append("Current")
-            pratyantardasha_rows.append({
-                "Sequence": rank,
-                "Mahadasha": period["mahadasha"],
-                "Antardasha": period["antardasha"],
-                "Pratyantardasha": period["lord"],
-                "Start": period["start"].strftime("%d %b %Y %H:%M"),
-                "End": period["end"].strftime("%d %b %Y %H:%M"),
-                "Status": " · ".join(status) if status else "",
-            })
-        st.dataframe(pratyantardasha_rows, use_container_width=True, hide_index=True)
+        md_event = st.dataframe(
+            md_rows,
+            use_container_width=True,
+            hide_index=True,
+            on_select="rerun",
+            selection_mode="single-row",
+            key="vim_sequence_md_table",
+        )
+        if md_event.selection.rows:
+            selected_index = md_event.selection.rows[0]
+            if 0 <= selected_index < len(full_vimshottari["mahadashas"]):
+                st.session_state["vim_sequence_selected_md"] = (
+                    full_vimshottari["mahadashas"][selected_index]["lord"]
+                )
+                st.session_state.pop("vim_sequence_selected_ad", None)
+                st.session_state.pop("vim_sequence_ad_table", None)
+                st.session_state.pop("vim_sequence_pd_table", None)
+                st.session_state["vim_sequence_level"] = "ad"
+                st.rerun()
+
+    elif st.session_state["vim_sequence_level"] == "ad":
+        if st.button("← Back to Mahadasha list", key="vim_sequence_back_md"):
+            st.session_state["vim_sequence_level"] = "md"
+            st.session_state.pop("vim_sequence_selected_md", None)
+            st.session_state.pop("vim_sequence_selected_ad", None)
+            st.session_state.pop("vim_sequence_md_table", None)
+            st.session_state.pop("vim_sequence_ad_table", None)
+            st.session_state.pop("vim_sequence_pd_table", None)
+            st.rerun()
+
+        st.markdown(f"#### {selected_md} Mahadasha — Antardasha sequence")
+        selected_md_period = next(
+            (item for item in full_vimshottari["mahadashas"] if item["lord"] == selected_md),
+            None,
+        )
+        selected_antardashas = [
+            item for item in full_vimshottari["antardashas"]
+            if item["mahadasha"] == selected_md
+        ]
+        if not selected_md_period or not selected_antardashas:
+            st.warning("Select a Mahadasha from the sequence table.")
+        else:
+            ad_rows = []
+            for rank, period in enumerate(selected_antardashas, start=1):
+                status = []
+                if period["active_at_birth"]:
+                    status.append("At birth")
+                if period["active_now"]:
+                    status.append("Current")
+                ad_rows.append({
+                    "No.": rank,
+                    "Mahadasha": period["mahadasha"],
+                    "Antardasha": period["lord"],
+                    "Start": period["start"].strftime("%d %b %Y %H:%M"),
+                    "End": period["end"].strftime("%d %b %Y %H:%M"),
+                    "Status": " · ".join(status) if status else "",
+                })
+            ad_event = st.dataframe(
+                ad_rows,
+                use_container_width=True,
+                hide_index=True,
+                on_select="rerun",
+                selection_mode="single-row",
+                key="vim_sequence_ad_table",
+            )
+            if ad_event.selection.rows:
+                selected_index = ad_event.selection.rows[0]
+                if 0 <= selected_index < len(selected_antardashas):
+                    st.session_state["vim_sequence_selected_ad"] = (
+                        selected_antardashas[selected_index]["lord"]
+                    )
+                    st.session_state.pop("vim_sequence_pd_table", None)
+                    st.session_state["vim_sequence_level"] = "pd"
+                    st.rerun()
+
+    elif st.session_state["vim_sequence_level"] == "pd":
+        back_col, home_col = st.columns(2)
+        with back_col:
+            if st.button("← Back to Antardasha list", key="vim_sequence_back_ad"):
+                st.session_state["vim_sequence_level"] = "ad"
+                st.session_state.pop("vim_sequence_ad_table", None)
+                st.session_state.pop("vim_sequence_pd_table", None)
+                st.rerun()
+        with home_col:
+            if st.button("↶ Mahadasha list", key="vim_sequence_back_home"):
+                st.session_state["vim_sequence_level"] = "md"
+                st.session_state.pop("vim_sequence_selected_md", None)
+                st.session_state.pop("vim_sequence_selected_ad", None)
+                st.session_state.pop("vim_sequence_md_table", None)
+                st.session_state.pop("vim_sequence_ad_table", None)
+                st.session_state.pop("vim_sequence_pd_table", None)
+                st.rerun()
+
+        st.markdown(f"#### {selected_md} Mahadasha / {selected_ad} Antardasha")
+        selected_pratyantardashas = [
+            item for item in full_vimshottari["pratyantardashas"]
+            if item["mahadasha"] == selected_md and item["antardasha"] == selected_ad
+        ]
+        if not selected_pratyantardashas:
+            st.warning("Select an Antardasha from its Mahadasha table.")
+        else:
+            pd_rows = []
+            for rank, period in enumerate(selected_pratyantardashas, start=1):
+                status = []
+                if period["active_at_birth"]:
+                    status.append("At birth")
+                if period["active_now"]:
+                    status.append("Current")
+                pd_rows.append({
+                    "No.": rank,
+                    "Mahadasha": period["mahadasha"],
+                    "Antardasha": period["antardasha"],
+                    "Pratyantardasha": period["lord"],
+                    "Start": period["start"].strftime("%d %b %Y %H:%M"),
+                    "End": period["end"].strftime("%d %b %Y %H:%M"),
+                    "Status": " · ".join(status) if status else "",
+                })
+            st.dataframe(
+                pd_rows,
+                use_container_width=True,
+                hide_index=True,
+                key="vim_sequence_pd_table",
+            )
 
     with st.expander("Vimshottari calculation method"):
         st.markdown(
