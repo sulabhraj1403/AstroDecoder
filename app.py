@@ -2658,8 +2658,10 @@ if submitted or auto_calculate_saved or auto_calculate_pasted:
         st.error(f"Could not calculate the chart: {exc}")
 
 result = st.session_state.get("chart_result")
-if result and "gender" not in result:
-    result["gender"] = "Not specified"
+if result:
+    # Gender changes apply immediately to transit rules; D1/D9 placements do not change.
+    result["gender"] = _normalize_birth_gender(gender)
+    st.session_state["chart_result"] = result
 if result and "d9_positions" not in result:
     # Rebuild D9 if a previous D1-only result is still in this Streamlit session.
     result["d9_positions"], result["d9_ascendant"] = build_d9(
