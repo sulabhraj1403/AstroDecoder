@@ -1555,6 +1555,7 @@ def score_vimshottari_periods(
         d1_dasha_score = 0
         d9_score = 0
         venus_bonus = 0
+        jupiter_bonus = 0
         rahu_bonus = 0
         moon_bonus = 0
 
@@ -1565,9 +1566,11 @@ def score_vimshottari_periods(
             d1_dasha_score += d1_result["score"]
             d9_score += d9_result["score"]
             lord_venus_bonus = 1 if lord == "Venus" else 0
+            lord_jupiter_bonus = 1 if lord == "Jupiter" else 0
             lord_rahu_bonus = 1 if lord == "Rahu" else 0
             lord_moon_bonus = 1 if lord == "Moon" else 0
             venus_bonus += lord_venus_bonus
+            jupiter_bonus += lord_jupiter_bonus
             rahu_bonus += lord_rahu_bonus
             moon_bonus += lord_moon_bonus
             nak_info = natal_nakshatra_lord_for_planet(lord, d1_positions)
@@ -1579,6 +1582,7 @@ def score_vimshottari_periods(
                 "d9_score": d9_result["score"],
                 "d9_details": d9_result["details"],
                 "venus_bonus": lord_venus_bonus,
+                "jupiter_bonus": lord_jupiter_bonus,
                 "rahu_bonus": lord_rahu_bonus,
                 "moon_bonus": lord_moon_bonus,
                 "natal_nakshatra": nak_info["nakshatra"] if nak_info else "Unavailable",
@@ -1640,7 +1644,7 @@ def score_vimshottari_periods(
         dasha_activation_score = (
             d1_dasha_score + d9_score
             + d1_nakshatra_score + d9_nakshatra_score
-            + venus_bonus + rahu_bonus + moon_bonus
+            + venus_bonus + jupiter_bonus + rahu_bonus + moon_bonus
         )
         period_end_inclusive = dasha_period["end"] - timedelta(microseconds=1)
         scored_periods.append({
@@ -1658,6 +1662,7 @@ def score_vimshottari_periods(
             "d9_nakshatra_score": d9_nakshatra_score,
             "nakshatra_lord_results": nakshatra_lord_results,
             "venus_bonus": venus_bonus,
+            "jupiter_bonus": jupiter_bonus,
             "rahu_bonus": rahu_bonus,
             "moon_bonus": moon_bonus,
             "dasha_activation_score": dasha_activation_score,
@@ -1716,6 +1721,7 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
             item.get("d1_nakshatra_score", 0),
             item.get("d9_nakshatra_score", 0),
             item.get("venus_bonus", 0),
+            item.get("jupiter_bonus", 0),
             item.get("rahu_bonus", 0),
             item.get("moon_bonus", 0),
         )
@@ -1772,7 +1778,7 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         "Then compare the date ranges qualitatively: identify agreement, overlap, sequence,",
         "and disagreement between the two independent methods. Both methods have equal status",
         "as separate evidence streams; one does not break ties in the other.",
-        "Dasha score tuple order: total,D1-active,D9-active,D1-Nak-lords,D9-Nak-lords,Venus,Rahu,Moon.",
+        "Dasha score tuple order: total,D1-active,D9-active,D1-Nak-lords,D9-Nak-lords,Venus,Jupiter,Rahu,Moon. Each named Dasha lord earns +1 at every MD/AD/PD level where it is active.",
         "Dasha active detail: M/A/P means MD/AD/PD; planet codes Su Mo Ma Me Ju Ve Sa Ra Ke.",
         "Active detail format is level+planet@natalNakshatraCode.pada>natalNakshatraLord(D1,D9).",
         "NK * means that Nakshatra lord is already active as MD/AD/PD and is not separately counted.",
@@ -2439,8 +2445,8 @@ if result:
     st.subheader("Marriage timing analysis")
     st.caption(
         "Evaluate Saturn/Jupiter transits and Vimshottari Dasha separately, or select both for independent results and AI synthesis. "
-        "Transit targets are the D1 1st/7th houses and their lords; Venus, Rahu and Moon are Dasha Karaka bonuses only. "
-        "Dasha scoring includes D1 7th-house links, D9 1st/7th-house links and Venus/Rahu/Moon bonuses."
+        "Transit targets are the D1 1st/7th houses and their lords; Venus, Jupiter, Rahu and Moon receive Dasha-lord bonuses only. "
+        "Dasha scoring includes D1 7th-house links, D9 1st/7th-house links and +1 bonuses for Venus, Jupiter, Rahu and Moon at each active MD/AD/PD level."
     )
     method_col1, method_col2 = st.columns(2)
     with method_col1:
@@ -2606,6 +2612,7 @@ if result:
                         "D1 Nakshatra": period["d1_nakshatra_score"],
                         "D9 Nakshatra": period["d9_nakshatra_score"],
                         "Venus": period["venus_bonus"],
+                        "Jupiter": period["jupiter_bonus"],
                         "Rahu": period["rahu_bonus"],
                         "Moon": period["moon_bonus"],
                         "Dasha total": period["dasha_activation_score"],
@@ -2712,11 +2719,12 @@ if result:
 - +2 for conjunction (same D9 Rashi) with D9 1st lord or 7th lord.
 - +1 for aspecting the D9 1st/7th house or the sign occupied by either lord.
 
-**4. Dasha Karaka bonuses**
+**4. Dasha-lord bonuses**
 - Venus: +1 when Venus is the Mahadasha, Antardasha or Pratyantardasha lord.
+- Jupiter: +1 when Jupiter is the Mahadasha, Antardasha or Pratyantardasha lord.
 - Rahu: +1 when Rahu is the Mahadasha, Antardasha or Pratyantardasha lord.
 - Moon: +1 when Moon is the Mahadasha, Antardasha or Pratyantardasha lord.
-- Each matching level is counted separately. For example, Venus as MD and PD lord contributes +2.
+- Each matching level is counted separately. For example, Jupiter as MD and PD lord contributes +2.
 
 **5. Natal Nakshatra-lord activation for each running MD, AD and PD lord**
 - AstroDecoder identifies the natal D1 Nakshatra and its Vimshottari lord for each active Dasha planet.
@@ -2724,7 +2732,7 @@ if result:
 - If that Nakshatra lord is already the active MD, AD or PD lord, it is not double-counted; its existing active-Dasha score is shown instead.
 - Repeated references to the same Nakshatra lord within one period are grouped and scored once.
 
-**The two methods are scored and ranked independently.** Transit ranking uses only Saturn/Jupiter transit points. Dasha ranking uses only D1/D9 links for active MD/AD/PD lords, natal Nakshatra-lord links and Venus/Rahu/Moon Dasha bonuses. When both methods are selected, Groq reviews the two separate datasets, compares their timing qualitatively, and provides independent findings plus an overall synthesis. No cross-method score or tie-breaker is used.
+**The two methods are scored and ranked independently.** Transit ranking uses only Saturn/Jupiter transit points. Dasha ranking uses only D1/D9 links for active MD/AD/PD lords, natal Nakshatra-lord links and Venus/Jupiter/Rahu/Moon Dasha bonuses. When both methods are selected, Groq reviews the two separate datasets, compares their timing qualitatively, and provides independent findings plus an overall synthesis. No cross-method score or tie-breaker is used.
 """)
         st.warning(
             "This is a rule-based astrological screening score, not a statistical probability or a guarantee "
