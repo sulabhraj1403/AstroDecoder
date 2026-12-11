@@ -44,20 +44,16 @@ PLANETS = [
 st.set_page_config(page_title="AstroDecoder", page_icon="☼", layout="wide")
 
 
-# Keep the saved-birth component self-contained. Regenerate its HTML when the
-# embedded component version changes, including on persistent Streamlit Cloud
-# instances where an older index.html may otherwise survive an app.py redeploy.
-_saved_birth_component_dir = Path(__file__).resolve().parent / "astrodecoder_saved_birth_component_v3"
+# Keep the saved-birth component self-contained: create its HTML asset on
+# first launch so copying app.py alone is sufficient on Windows.
+_saved_birth_component_dir = Path(__file__).resolve().parent / "astrodecoder_saved_birth_component"
 _saved_birth_component_dir.mkdir(parents=True, exist_ok=True)
 _saved_birth_component_html = _saved_birth_component_dir / "index.html"
-if (
-    not _saved_birth_component_html.exists()
-    or "ASTRODECODER_STORED_CHARTS_V4" not in _saved_birth_component_html.read_text(encoding="utf-8")
-):
-    _saved_birth_component_html.write_text('<!DOCTYPE html>\n<!-- ASTRODECODER_STORED_CHARTS_V4 -->\n<html>\n<head>\n<meta charset="utf-8">\n<style>\n  body { margin:0; font-family:Arial,sans-serif; color:#26384a; }\n  .wrap { background:#fffdf8; border:1px solid #e6e0d4; border-radius:12px; padding:12px; }\n  .heading { font-weight:700; margin:0 0 10px; }\n  .entry { display:flex; align-items:center; gap:10px; border:1px solid #e6e0d4; border-radius:8px; padding:9px; margin:7px 0; }\n  .profiles-scroll { height:300px; max-height:300px; overflow-y:scroll; overflow-x:hidden; overscroll-behavior:contain; padding:2px 7px 2px 0; -webkit-overflow-scrolling:touch; scrollbar-width:thin; scrollbar-color:#9b958a #eeeae2; }\n  .profiles-scroll::-webkit-scrollbar { width:10px; }\n  .profiles-scroll::-webkit-scrollbar-track { background:#eeeae2; border-radius:8px; }\n  .profiles-scroll::-webkit-scrollbar-thumb { background:#9b958a; border-radius:8px; }\n  .profiles-scroll::-webkit-scrollbar-thumb:hover { background:#716b61; }\n  #profileFilter { box-sizing:border-box; width:100%; margin:8px 0; padding:9px 10px; border:1px solid #d8d2c8; border-radius:7px; font-size:14px; }\n  .details { flex:1; min-width:0; font-size:13px; line-height:1.45; }\n  .muted { color:#687582; font-size:12px; }\n  button { border:0; border-radius:6px; padding:8px 12px; cursor:pointer; font-weight:600; }\n  .primary { background:#26384a; color:white; }\n  .danger { background:#eeeae2; color:#554b40; }\n  .empty { color:#687582; font-size:13px; margin:4px 0; }\n  #status { font-size:12px; margin-left:9px; color:#526b53; }\n</style>\n</head>\n<body>\n<div id="root"></div>\n<script>\n(() => {\n  const STORAGE_KEY = \'astrodecoder_birth_profiles_v2\';\n  const LEGACY_KEY = \'astrodecoder_saved_charts_v1\';\n  const root = document.getElementById(\'root\');\n  let currentArgs = {};\n\n  function post(type, extra = {}) {\n    window.parent.postMessage({isStreamlitMessage: true, type, ...extra}, \'*\');\n  }\n  function setValue(value) {\n    post(\'streamlit:setComponentValue\', {value, dataType: \'json\'});\n  }\n  function setHeight(height) {\n    post(\'streamlit:setFrameHeight\', {height});\n  }\n  function readProfiles() {\n    try {\n      const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || \'[]\');\n      return Array.isArray(value) ? value : [];\n    } catch (e) { return []; }\n  }\n  function writeProfiles(items) {\n    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));\n  }\n  function esc(value) {\n    return String(value == null ? \'\' : value).replace(/[&<>"\']/g, ch =>\n      ({\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\',"\'":\'&#39;\'}[ch]));\n  }\n  function validProfile(p) {\n    return p && p.birth_date && p.birth_time && p.place &&\n      Number.isFinite(Number(p.latitude)) && Number.isFinite(Number(p.longitude)) && p.timezone_name;\n  }\n  function profileKey(p) {\n    return [p.name, p.gender || \'Not specified\', p.birth_date, p.birth_time, p.place, p.latitude, p.longitude, p.timezone_name].join(\'|\');\n  }\n  function showSelector() {\n    const items = readProfiles();\n    root.innerHTML = \'<div class="wrap"><div class="heading">Open a saved chart</div><div id="count" class="muted"></div><input id="profileFilter" type="search" placeholder="Search by name, date or birthplace" aria-label="Search saved charts"><div id="profiles" class="profiles-scroll"></div><div id="legacy" class="muted"></div></div>\';\n    const list = root.querySelector(\'#profiles\');\n    const legacy = root.querySelector(\'#legacy\');\n    const count = root.querySelector(\'#count\');\n    const filter = root.querySelector(\'#profileFilter\');\n    count.textContent = items.length + (items.length === 1 ? \' saved chart\' : \' saved charts\');\n    filter.hidden = items.length === 0;\n    filter.addEventListener(\'input\', () => {\n      const query = filter.value.trim().toLowerCase();\n      let visible = 0;\n      list.querySelectorAll(\'.entry\').forEach(entry => {\n        const match = !query || entry.textContent.toLowerCase().includes(query);\n        entry.hidden = !match;\n        if (match) visible += 1;\n      });\n      count.textContent = query\n        ? visible + \' of \' + items.length + \' saved charts shown\'\n        : items.length + (items.length === 1 ? \' saved chart\' : \' saved charts\');\n    });\n    if (!items.length) {\n      list.innerHTML = \'<p class="empty">No saved birth details in this browser yet. Calculate a chart, then save its birth details below the charts.</p>\';\n    } else {\n      list.innerHTML = items.map((p, i) =>\n        \'<div class="entry"><div class="details"><b>\' + esc(p.name || \'Unnamed chart\') + \'</b><br>\' +\n        esc(p.birth_date) + \' · \' + esc(p.birth_time) + \' · \' + esc(p.gender || \'Not specified\') + \'<br>\' + esc(p.place) + \'</div>\' +\n        \'<button class="primary" data-open="\' + i + \'">Open</button>\' +\n        \'<button class="danger" data-delete="\' + i + \'">Delete</button></div>\'\n      ).join(\'\');\n      list.querySelectorAll(\'[data-open]\').forEach(button => button.addEventListener(\'click\', () => {\n        const profile = readProfiles()[Number(button.dataset.open)];\n        if (validProfile(profile)) {\n          setValue({action:\'open\', profile, event_id: Date.now().toString(36) + Math.random().toString(36).slice(2)});\n        }\n      }));\n      list.querySelectorAll(\'[data-delete]\').forEach(button => button.addEventListener(\'click\', () => {\n        const next = readProfiles();\n        next.splice(Number(button.dataset.delete), 1);\n        writeProfiles(next);\n        showSelector();\n      }));\n    }\n    try {\n      const old = JSON.parse(localStorage.getItem(LEGACY_KEY) || \'[]\');\n      if (Array.isArray(old) && old.length) {\n        legacy.textContent = \'Older saved chart images cannot restore birth inputs. Recalculate each chart and save its birth details again.\';\n      }\n    } catch (e) {}\n    // Keep the component frame compact; the inner list scrolls when there are\n    // more entries than fit on screen, so no saved profile is clipped.\n    setHeight(500);\n  }\n  function showSaver(profile) {\n    if (!validProfile(profile)) {\n      root.innerHTML = \'<div class="muted">Calculate a chart to save its birth details in this browser.</div>\';\n      setHeight(42);\n      return;\n    }\n    root.innerHTML = \'<div class="wrap"><b>Save birth details in this browser</b><p class="muted" style="margin:6px 0 10px">Only the name, gender, date, time, birthplace, coordinates and timezone are saved. Charts are recalculated when you open a saved entry.</p><button id="save" class="primary">Save birth details</button><span id="status"></span></div>\';\n    root.querySelector(\'#save\').addEventListener(\'click\', () => {\n      const items = readProfiles();\n      const next = {...profile};\n      const signature = profileKey(next);\n      const existing = items.findIndex(item => profileKey(item) === signature);\n      if (existing >= 0) items.splice(existing, 1);\n      items.unshift(next);\n      try {\n        writeProfiles(items);\n        root.querySelector(\'#status\').textContent = \'Saved in this browser.\';\n      } catch (e) {\n        root.querySelector(\'#status\').textContent = \'Could not save. Browser storage may be disabled.\';\n      }\n      setHeight(105);\n    });\n    setHeight(105);\n  }\n  function render(args) {\n    currentArgs = args || {};\n    if (currentArgs.mode === \'save\') showSaver(currentArgs.current_profile);\n    else showSelector();\n  }\n\n  window.addEventListener(\'message\', event => {\n    const data = event.data || {};\n    if (data.type === \'streamlit:render\') render(data.args || {});\n  });\n  post(\'streamlit:componentReady\', {apiVersion: 1});\n  setHeight(100);\n})();\n</script>\n</body>\n</html>\n', encoding="utf-8")
+if not _saved_birth_component_html.exists():
+    _saved_birth_component_html.write_text('<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<style>\n  body { margin:0; font-family:Arial,sans-serif; color:#26384a; }\n  .wrap { background:#fffdf8; border:1px solid #e6e0d4; border-radius:12px; padding:12px; }\n  .heading { font-weight:700; margin:0 0 10px; }\n  .entry { display:flex; align-items:center; gap:10px; border:1px solid #e6e0d4; border-radius:8px; padding:9px; margin:7px 0; }\n  .details { flex:1; min-width:0; font-size:13px; line-height:1.45; }\n  .muted { color:#687582; font-size:12px; }\n  button { border:0; border-radius:6px; padding:8px 12px; cursor:pointer; font-weight:600; }\n  .primary { background:#26384a; color:white; }\n  .danger { background:#eeeae2; color:#554b40; }\n  .empty { color:#687582; font-size:13px; margin:4px 0; }\n  #status { font-size:12px; margin-left:9px; color:#526b53; }\n</style>\n</head>\n<body>\n<div id="root"></div>\n<script>\n(() => {\n  const STORAGE_KEY = \'astrodecoder_birth_profiles_v2\';\n  const LEGACY_KEY = \'astrodecoder_saved_charts_v1\';\n  const root = document.getElementById(\'root\');\n  let currentArgs = {};\n\n  function post(type, extra = {}) {\n    window.parent.postMessage({isStreamlitMessage: true, type, ...extra}, \'*\');\n  }\n  function setValue(value) {\n    post(\'streamlit:setComponentValue\', {value, dataType: \'json\'});\n  }\n  function setHeight(height) {\n    post(\'streamlit:setFrameHeight\', {height});\n  }\n  function readProfiles() {\n    try {\n      const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || \'[]\');\n      return Array.isArray(value) ? value : [];\n    } catch (e) { return []; }\n  }\n  function writeProfiles(items) {\n    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));\n  }\n  function esc(value) {\n    return String(value == null ? \'\' : value).replace(/[&<>"\']/g, ch =>\n      ({\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\',"\'":\'&#39;\'}[ch]));\n  }\n  function validProfile(p) {\n    return p && p.birth_date && p.birth_time && p.place &&\n      Number.isFinite(Number(p.latitude)) && Number.isFinite(Number(p.longitude)) && p.timezone_name;\n  }\n  function profileKey(p) {\n    return [p.name, p.birth_date, p.birth_time, p.place, p.latitude, p.longitude, p.timezone_name].join(\'|\');\n  }\n  function showSelector() {\n    const items = readProfiles();\n    root.innerHTML = \'<div class="wrap"><div class="heading">Open a saved chart</div><div id="profiles"></div><div id="legacy" class="muted"></div></div>\';\n    const list = root.querySelector(\'#profiles\');\n    const legacy = root.querySelector(\'#legacy\');\n    if (!items.length) {\n      list.innerHTML = \'<p class="empty">No saved birth details in this browser yet. Calculate a chart, then save its birth details below the charts.</p>\';\n    } else {\n      list.innerHTML = items.map((p, i) =>\n        \'<div class="entry"><div class="details"><b>\' + esc(p.name || \'Unnamed chart\') + \'</b><br>\' +\n        esc(p.birth_date) + \' · \' + esc(p.birth_time) + \'<br>\' + esc(p.place) + \'</div>\' +\n        \'<button class="primary" data-open="\' + i + \'">Open</button>\' +\n        \'<button class="danger" data-delete="\' + i + \'">Delete</button></div>\'\n      ).join(\'\');\n      list.querySelectorAll(\'[data-open]\').forEach(button => button.addEventListener(\'click\', () => {\n        const profile = readProfiles()[Number(button.dataset.open)];\n        if (validProfile(profile)) {\n          setValue({action:\'open\', profile, event_id: Date.now().toString(36) + Math.random().toString(36).slice(2)});\n        }\n      }));\n      list.querySelectorAll(\'[data-delete]\').forEach(button => button.addEventListener(\'click\', () => {\n        const next = readProfiles();\n        next.splice(Number(button.dataset.delete), 1);\n        writeProfiles(next);\n        showSelector();\n      }));\n    }\n    try {\n      const old = JSON.parse(localStorage.getItem(LEGACY_KEY) || \'[]\');\n      if (Array.isArray(old) && old.length) {\n        legacy.textContent = \'Older saved chart images cannot restore birth inputs. Recalculate each chart and save its birth details again.\';\n      }\n    } catch (e) {}\n    setHeight(Math.max(90, Math.min(340, 82 + items.length * 77)));\n  }\n  function showSaver(profile) {\n    if (!validProfile(profile)) {\n      root.innerHTML = \'<div class="muted">Calculate a chart to save its birth details in this browser.</div>\';\n      setHeight(42);\n      return;\n    }\n    root.innerHTML = \'<div class="wrap"><b>Save birth details in this browser</b><p class="muted" style="margin:6px 0 10px">Only the name, date, time, birthplace, coordinates and timezone are saved. Charts are recalculated when you open a saved entry.</p><button id="save" class="primary">Save birth details</button><span id="status"></span></div>\';\n    root.querySelector(\'#save\').addEventListener(\'click\', () => {\n      const items = readProfiles();\n      const next = {...profile};\n      const signature = profileKey(next);\n      const existing = items.findIndex(item => profileKey(item) === signature);\n      if (existing >= 0) items.splice(existing, 1);\n      items.unshift(next);\n      try {\n        writeProfiles(items);\n        root.querySelector(\'#status\').textContent = \'Saved in this browser.\';\n      } catch (e) {\n        root.querySelector(\'#status\').textContent = \'Could not save. Browser storage may be disabled.\';\n      }\n      setHeight(105);\n    });\n    setHeight(105);\n  }\n  function render(args) {\n    currentArgs = args || {};\n    if (currentArgs.mode === \'save\') showSaver(currentArgs.current_profile);\n    else showSelector();\n  }\n\n  window.addEventListener(\'message\', event => {\n    const data = event.data || {};\n    if (data.type === \'streamlit:render\') render(data.args || {});\n  });\n  post(\'streamlit:componentReady\', {apiVersion: 1});\n  setHeight(100);\n})();\n</script>\n</body>\n</html>\n', encoding="utf-8")
 
 _saved_birth_component = components.declare_component(
-    "astrodecoder_saved_birth_details_v4",
+    "astrodecoder_saved_birth_details",
     path=str(_saved_birth_component_dir),
 )
 
@@ -79,7 +75,7 @@ def get_geoapify_api_key():
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def search_places(query, api_key):
-    """Search worldwide locations with Geoapify's Address Autocomplete API."""
+    """Search India and Nepal with Geoapify's Address Autocomplete API."""
     query = (query or "").strip()
     if len(query) < 3 or not api_key:
         return []
@@ -89,6 +85,7 @@ def search_places(query, api_key):
         "limit": 8,
         "lang": "en",
         "format": "json",
+        "countrycodes": "in,np",
         "apiKey": api_key,
     })
     url = "https://api.geoapify.com/v1/geocode/autocomplete?" + params
@@ -544,11 +541,9 @@ def _call_openai_compatible_ai(provider, api_key, prompt):
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.25,
-        # GPT-OSS uses some completion tokens for internal reasoning. Keep its
-        # effort low and reserve enough completion capacity for visible synthesis.
-        # The compact prompt is capped separately to stay within the 8K on-demand TPM.
-        "max_completion_tokens": 2400 if provider == "Groq" else 1400,
-        **({"reasoning_effort": "low"} if provider == "Groq" else {}),
+        # A larger completion budget reduces the chance that a reasoning model
+        # spends the entire allowance before producing its visible answer.
+        "max_tokens": 1800,
         "stream": False,
     }
     request = urllib.request.Request(
@@ -621,219 +616,6 @@ def _call_openai_compatible_ai(provider, api_key, prompt):
             "Try again or check the provider's model availability."
         )
     return answer
-
-
-def _parse_birth_date_value(value):
-    """Parse a birth date; numeric day/month dates follow Indian DD/MM/YYYY order."""
-    value = str(value or "").strip().replace(",", "")
-    if not value:
-        raise ValueError("Birth date is missing.")
-    formats = (
-        "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y",
-        "%d/%m/%y", "%d-%m-%y", "%d.%m.%y",
-        "%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y",
-    )
-    for fmt in formats:
-        try:
-            return datetime.strptime(value, fmt).date()
-        except ValueError:
-            continue
-    raise ValueError(f"Could not understand birth date: {value}")
-
-
-def _parse_birth_time_value(value):
-    """Parse local birth time in 12-hour or 24-hour notation."""
-    value = str(value or "").strip().upper().replace(".", ":")
-    if not value:
-        raise ValueError("Birth time is missing.")
-    formats = ("%H:%M", "%H:%M:%S", "%I:%M %p", "%I:%M:%S %p", "%I %p")
-    for fmt in formats:
-        try:
-            return datetime.strptime(value, fmt).time()
-        except ValueError:
-            continue
-    raise ValueError(f"Could not understand birth time: {value}")
-
-
-def _extract_birth_name(raw_text):
-    """Extract an explicitly labelled name or a clear name heading from pasted text."""
-    text = str(raw_text or "").strip()
-    if not text:
-        return ""
-
-    labelled = re.search(
-        r"(?im)^\s*(?:full\s+name|birth\s+name|person(?:\s+name)?|"
-        r"native(?:\s+name)?|subject|name)\s*[:=\-]\s*(.*?)\s*$",
-        text,
-    )
-    if labelled and labelled.group(1).strip():
-        return labelled.group(1).strip().strip("\"'")
-
-    heading_patterns = (
-        r"(?i)^\s*(?:horoscope|birth\s+chart|kundli|kundali|chart)\s+(?:of|for)\s+(.+?)\s*$",
-        r"(?i)^\s*(?:birth\s+details|personal\s+details)\s+(?:of|for)\s+(.+?)\s*$",
-        r"^\s*([A-Z][A-Za-z.'’-]+(?:\s+[A-Z][A-Za-z.'’-]+){1,4})(?:\s+(?:was born|is born|born)\b.*)?\s*$",
-    )
-    generic_headings = {
-        "birth details", "personal details", "birth chart", "kundli details",
-        "kundali details", "horoscope details", "birth information",
-    }
-    for line in text.splitlines()[:4]:
-        candidate = line.strip().lstrip("#>* ").strip()
-        if not candidate or candidate.lower().rstrip(":") in generic_headings:
-            continue
-        if re.match(
-            r"(?i)^(?:date|dob|time|place|birthplace|born|latitude|longitude|timezone)\b",
-            candidate,
-        ):
-            continue
-        for pattern in heading_patterns:
-            match = re.match(pattern, candidate)
-            if match:
-                name = match.group(1).strip().strip("\"'").rstrip(".,;")
-                if name and not re.search(r"\d", name):
-                    return name
-    return ""
-
-
-def _normalize_birth_gender(value):
-    """Normalize an explicitly supplied gender for marriage-transit target selection."""
-    normalized = str(value or "").strip().lower()
-    if normalized in {"female", "f", "woman"}:
-        return "Female"
-    if normalized in {"male", "m", "man"}:
-        return "Male"
-    return "Not specified"
-
-
-def _parse_birth_details_locally(raw_text):
-    """Parse clearly labelled fields without sending the text to an AI provider."""
-    text = str(raw_text or "").strip()
-    if not text:
-        raise ValueError("Paste birth details first.")
-
-    def field(labels):
-        label_pattern = "|".join(labels)
-        match = re.search(
-            rf"(?im)^\s*(?:{label_pattern})\s*[:=]\s*(.*?)\s*$", text
-        )
-        return match.group(1).strip() if match else ""
-
-    name = _extract_birth_name(text)
-    gender = _normalize_birth_gender(field(["gender", "sex"]))
-    date_value = field(["date\s+of\s+birth", "birth\s+date", "dob", "date"])
-    time_value = field(["time\s+of\s+birth", "birth\s+time", "time"])
-    place = field(["place\s+of\s+birth", "birthplace", "birth\s+place", "place", "location", "city"])
-
-    if not date_value:
-        date_match = re.search(
-            r"\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|"
-            r"\d{1,2}\s+[A-Za-z]+\s+\d{4}|[A-Za-z]+\s+\d{1,2},?\s+\d{4})\b",
-            text,
-        )
-        date_value = date_match.group(0) if date_match else ""
-    if not time_value:
-        time_match = re.search(
-            r"\b(?:[01]?\d|2[0-3])[:.][0-5]\d(?:[:.][0-5]\d)?\s*(?:AM|PM)?\b",
-            text,
-            re.IGNORECASE,
-        )
-        time_value = time_match.group(0) if time_match else ""
-
-    if not place:
-        place_match = re.search(
-            r"\b(?:birthplace|place\s+of\s+birth|born\s+in|born\s+at)\s*[:=]?\s*"
-            r"([A-Za-z][A-Za-z .'-]*(?:,\s*[A-Za-z][A-Za-z .'-]*){0,4})",
-            text,
-            re.IGNORECASE,
-        )
-        place = place_match.group(1).strip() if place_match else ""
-
-    if not (date_value and time_value and place):
-        missing = []
-        if not date_value:
-            missing.append("date of birth")
-        if not time_value:
-            missing.append("birth time")
-        if not place:
-            missing.append("birthplace")
-        raise ValueError("Could not confidently extract " + ", ".join(missing) + ".")
-
-    return {
-        "name": name,
-        "gender": gender,
-        "birth_date": _parse_birth_date_value(date_value),
-        "birth_time": _parse_birth_time_value(time_value),
-        "place": place,
-        "method": "local field extraction",
-    }
-
-
-def parse_birth_details_text(raw_text):
-    """Parse pasted birth details locally first, using Groq when fields are missing."""
-    local_result = None
-    try:
-        local_result = _parse_birth_details_locally(raw_text)
-        if local_result.get("name"):
-            return local_result
-        local_error = ValueError("The birth name was not confidently identified in the pasted text.")
-    except ValueError as exc:
-        local_error = exc
-
-    api_key = get_ai_api_key("GROQ_API_KEY")
-    if not api_key:
-        if local_result is not None:
-            # Keep the usable date/time/place extraction when AI is unavailable.
-            return local_result
-        raise RuntimeError(
-            f"{local_error} Add GROQ_API_KEY in Streamlit Secrets for free-form "
-            "text, or paste labelled fields: Name, DOB, Time of birth and Place of birth."
-        ) from local_error
-
-    prompt = "\n".join([
-        "Extract birth details from the text below for a Vedic astrology chart calculator.",
-        "Return exactly one JSON object and no Markdown or explanation.",
-        'Required keys: "name", "birth_date", "birth_time", "place"; optional "gender".',
-        'gender must be "Male", "Female" or "Not specified". Only identify it if explicitly stated; never infer gender from the name.',
-        'birth_date must be ISO YYYY-MM-DD. birth_time must be 24-hour HH:MM local time.',
-        "Preserve the person's stated local birth time; do not convert time zones.",
-        "Preserve the birthplace wording sufficiently to identify its town/city, district, state and country.",
-        "If a field is not explicitly supported by the text, return null for that field. Do not guess.",
-        "For ambiguous numeric dates, prefer the Indian DD/MM/YYYY convention only when context supports India; otherwise return null.",
-        "TEXT TO EXTRACT:",
-        str(raw_text).strip()[:6000],
-    ])
-    answer = _call_openai_compatible_ai("Groq", api_key, prompt)
-    json_match = re.search(r"\{.*\}", answer, re.DOTALL)
-    if not json_match:
-        raise RuntimeError("Groq could not return structured birth details. Try labelled fields.")
-    try:
-        data = json.loads(json_match.group(0))
-    except json.JSONDecodeError as exc:
-        raise RuntimeError("Groq returned invalid birth-detail JSON. Try labelled fields.") from exc
-
-    try:
-        name = str(data.get("name") or "").strip() or _extract_birth_name(raw_text)
-        gender = _normalize_birth_gender(data.get("gender"))
-        birth_date = _parse_birth_date_value(data.get("birth_date"))
-        birth_time = _parse_birth_time_value(data.get("birth_time"))
-        place = str(data.get("place") or "").strip()
-        if not place:
-            raise ValueError("Birthplace was not found in the pasted text.")
-    except (ValueError, TypeError) as exc:
-        raise RuntimeError(
-            f"Could not validate the extracted birth details: {exc}. "
-            "Please include the date, local time and birthplace clearly."
-        ) from exc
-
-    return {
-        "name": name,
-        "gender": gender,
-        "birth_date": birth_date,
-        "birth_time": birth_time,
-        "place": place,
-        "method": "Groq extraction",
-    }
 
 
 def build_single_planet_prompt(chart, planet):
@@ -1230,14 +1012,14 @@ def _forecast_end_date(start_date, years):
 
 
 def calculate_marriage_transit_windows(
-    natal_positions, natal_ascendant, start_date, years=5, minimum_score=3,
-    end_date=None, gender="Not specified",
+    natal_positions, natal_ascendant, start_date, years=5, minimum_score=3, end_date=None
 ):
-    """Score Saturn/Jupiter activations of D1 marriage targets.
+    """Score Saturn/Jupiter sign-based activations of four natal marriage factors.
 
-    Transit over a target's natal sign earns +2; Parashari whole-sign aspect earns +1.
-    All charts use the 1st/7th houses and their lords. Female charts also include
-    natal Venus, Jupiter and Mars as additional targets.
+    Each transit-planet/target pair scores +2 when transiting the target's
+    natal sign, or +1 when making its Parashari whole-sign aspect to that sign.
+    The four targets are the 1st house, 7th house, 1st lord and 7th lord.
+    Venus is excluded as a transit target; its Karaka bonus remains in Dasha scoring.
     """
     swe.set_sid_mode(swe.SIDM_LAHIRI)
     flags = swe.FLG_MOSEPH | swe.FLG_SIDEREAL | swe.FLG_SPEED
@@ -1263,15 +1045,6 @@ def calculate_marriage_transit_windows(
             "sign_index": int(natal_positions[seventh_lord]["sign_index"]),
         },
     ]
-    chart_gender = _normalize_birth_gender(gender)
-    if chart_gender == "Female":
-        for planet in ("Venus", "Jupiter", "Mars"):
-            if planet in natal_positions:
-                targets.append({
-                    "key": f"natal_{planet.lower()}",
-                    "label": f"natal {planet}",
-                    "sign_index": int(natal_positions[planet]["sign_index"]),
-                })
 
     transit_planets = (("Saturn", swe.SATURN), ("Jupiter", swe.JUPITER))
     # An explicit end_date enables arbitrary user-selected date ranges.
@@ -1333,7 +1106,7 @@ def calculate_marriage_transit_windows(
     # Combine consecutive dates only when the same factors remain active and
     # both transit planets remain in the same Rashis.
     windows = []
-    active_days = [item for item in daily if item["score"] > 0]
+    active_days = [item for item in daily if item["score"] >= int(minimum_score)]
     for item in active_days:
         signature = (
             item["score"],
@@ -1360,24 +1133,13 @@ def calculate_marriage_transit_windows(
 
     for window in windows:
         window.pop("_signature", None)
-    # Score each unique Saturn/Jupiter-to-target configuration once. Daily scanning
-    # determines the date range only; it must not multiply points by window duration.
-    # Duration is not a separate rank factor.
-    windows = [
-        window for window in windows
-        if int(window["score"]) >= int(minimum_score)
-    ]
-    windows.sort(key=lambda item: (
-        -int(item["score"]),
-        item["start_date"],
-    ))
+    windows.sort(key=lambda item: (-item["score"], item["start_date"]))
     return {
         "windows": windows,
         "start_date": start_date,
         "end_date": end_date,
         "years": (end_date - start_date).days / 365.25,
         "minimum_score": int(minimum_score),
-        "gender": chart_gender,
         "first_lord": first_lord,
         "seventh_lord": seventh_lord,
         "targets": targets,
@@ -1404,13 +1166,12 @@ def _next_vimshottari_lord(lord):
 
 
 def calculate_vimshottari_timeline(moon_longitude, birth_datetime, start_date, end_date):
-    """Return Vimshottari MD, AD and PD intervals for a date range.
+    """Return Vimshottari Mahadasha/Antardasha intervals for a date range.
 
     The first Mahadasha is determined by the natal sidereal Moon's Nakshatra.
     The balance at birth is proportional to the untraversed part of that
-    Nakshatra. Each MD is divided into nine Antardashas and each AD into nine
-    Pratyantardashas, with each sub-period proportional to its Vimshottari lord's
-    standard year allocation.
+    Nakshatra. Only MD and AD are calculated and returned; Pratyantardasha is
+    deliberately not used in this application.
     """
     moon_longitude = float(moon_longitude) % 360.0
     birth_local_naive = birth_datetime.replace(tzinfo=None)
@@ -1437,24 +1198,13 @@ def calculate_vimshottari_timeline(moon_longitude, birth_datetime, start_date, e
         while ad_start < md_end:
             ad_days = md_days * VIMSHOTTARI_YEARS[ad_lord] / 120.0
             ad_end = min(md_end, ad_start + timedelta(days=ad_days))
-            # Each Antardasha is subdivided into nine Pratyantardashas.
-            # The PD sequence begins with the Antardasha lord itself.
-            pd_start = ad_start
-            pd_lord = ad_lord
-            while pd_start < ad_end:
-                pd_duration_days = ad_days * VIMSHOTTARI_YEARS[pd_lord] / 120.0
-                pd_end = min(ad_end, pd_start + timedelta(days=pd_duration_days))
-                if pd_end > range_start and pd_start < range_end:
-                    intervals.append({
-                        "start": pd_start,
-                        "end": pd_end,
-                        "mahadasha": md_lord,
-                        "antardasha": ad_lord,
-                        "pratyantardasha": pd_lord,
-                    })
-                pd_start = pd_end
-                pd_lord = _next_vimshottari_lord(pd_lord)
-
+            if ad_end > range_start and ad_start < range_end:
+                intervals.append({
+                    "start": ad_start,
+                    "end": ad_end,
+                    "mahadasha": md_lord,
+                    "antardasha": ad_lord,
+                })
             ad_start = ad_end
             ad_lord = _next_vimshottari_lord(ad_lord)
         md_start = md_end
@@ -1471,98 +1221,8 @@ def calculate_vimshottari_timeline(moon_longitude, birth_datetime, start_date, e
     }
 
 
-
-def build_full_vimshottari_sequence(moon_longitude, birth_datetime, current_datetime=None):
-    """Build the complete nine-Mahadasha (120-year) cycle and all AD/PD subperiods."""
-    moon_longitude = float(moon_longitude) % 360.0
-    birth_local = birth_datetime.replace(tzinfo=None)
-    current_local = current_datetime.replace(tzinfo=None) if current_datetime else None
-
-    nakshatra_span = 360.0 / 27.0
-    nakshatra_position = moon_longitude / nakshatra_span
-    nakshatra_index = min(26, int(nakshatra_position))
-    fraction_elapsed = nakshatra_position - nakshatra_index
-    nakshatra_name = NAKSHATRAS[nakshatra_index]
-    nakshatra_lord = VIMSHOTTARI_SEQUENCE[nakshatra_index % 9]
-    nakshatra_pada = min(4, int(fraction_elapsed * 4) + 1)
-
-    first_md_total_days = VIMSHOTTARI_YEARS[nakshatra_lord] * VIMSHOTTARI_YEAR_DAYS
-    md_cursor = birth_local - timedelta(days=first_md_total_days * fraction_elapsed)
-    md_lord = nakshatra_lord
-
-    mahadashas = []
-    antardashas = []
-    pratyantardashas = []
-
-    # One complete cycle contains all nine lords and totals 120 Vimshottari years.
-    for md_index in range(9):
-        md_days = VIMSHOTTARI_YEARS[md_lord] * VIMSHOTTARI_YEAR_DAYS
-        md_end = md_cursor + timedelta(days=md_days)
-        mahadashas.append({
-            "lord": md_lord,
-            "start": md_cursor,
-            "end": md_end,
-            "years": VIMSHOTTARI_YEARS[md_lord],
-            "starts_before_birth": md_cursor < birth_local,
-            "active_at_birth": md_cursor <= birth_local < md_end,
-            "active_now": bool(current_local and md_cursor <= current_local < md_end),
-        })
-
-        ad_cursor = md_cursor
-        ad_lord = md_lord
-        for ad_index in range(9):
-            ad_days = md_days * VIMSHOTTARI_YEARS[ad_lord] / 120.0
-            ad_end = md_end if ad_index == 8 else min(
-                md_end, ad_cursor + timedelta(days=ad_days)
-            )
-            antardashas.append({
-                "mahadasha": md_lord,
-                "lord": ad_lord,
-                "start": ad_cursor,
-                "end": ad_end,
-                "active_at_birth": ad_cursor <= birth_local < ad_end,
-                "active_now": bool(current_local and ad_cursor <= current_local < ad_end),
-            })
-
-            pd_cursor = ad_cursor
-            pd_lord = ad_lord
-            for pd_index in range(9):
-                pd_days = ad_days * VIMSHOTTARI_YEARS[pd_lord] / 120.0
-                pd_end = ad_end if pd_index == 8 else min(
-                    ad_end, pd_cursor + timedelta(days=pd_days)
-                )
-                pratyantardashas.append({
-                    "mahadasha": md_lord,
-                    "antardasha": ad_lord,
-                    "lord": pd_lord,
-                    "start": pd_cursor,
-                    "end": pd_end,
-                    "active_at_birth": pd_cursor <= birth_local < pd_end,
-                    "active_now": bool(current_local and pd_cursor <= current_local < pd_end),
-                })
-                pd_cursor = pd_end
-                pd_lord = _next_vimshottari_lord(pd_lord)
-
-            ad_cursor = ad_end
-            ad_lord = _next_vimshottari_lord(ad_lord)
-
-        md_cursor = md_end
-        md_lord = _next_vimshottari_lord(md_lord)
-
-    return {
-        "birth_nakshatra": nakshatra_name,
-        "birth_pada": nakshatra_pada,
-        "birth_nakshatra_lord": nakshatra_lord,
-        "mahadashas": mahadashas,
-        "antardashas": antardashas,
-        "pratyantardashas": pratyantardashas,
-        "cycle_start": mahadashas[0]["start"],
-        "cycle_end": mahadashas[-1]["end"],
-        "cycle_years": sum(item["years"] for item in mahadashas),
-    }
-
 def get_vimshottari_at(timeline, moment):
-    """Return the active Mahadasha, Antardasha and Pratyantardasha."""
+    """Return the Mahadasha and Antardasha active at a local naive datetime."""
     for period in timeline.get("intervals", []):
         if period["start"] <= moment < period["end"]:
             return period
@@ -1696,406 +1356,390 @@ def score_dasha_lord_in_d1(dasha_lord, d1_positions, d1_ascendant):
     return {"planet": dasha_lord, "score": score, "details": details}
 
 
-def natal_nakshatra_lord_for_planet(planet, d1_positions):
-    """Return the natal Nakshatra, Pada and Vimshottari lord of a planet."""
-    chart_key = _dasha_planet_key(planet)
-    placement = d1_positions.get(chart_key)
-    if not placement or "longitude" not in placement:
-        return None
-    longitude = float(placement["longitude"]) % 360.0
-    nakshatra_span = 360.0 / 27.0
-    nakshatra_position = longitude / nakshatra_span
-    nakshatra_index = min(26, int(nakshatra_position))
-    fraction = nakshatra_position - nakshatra_index
-    return {
-        "nakshatra": NAKSHATRAS[nakshatra_index],
-        "pada": min(4, int(fraction * 4) + 1),
-        "lord": VIMSHOTTARI_SEQUENCE[nakshatra_index % 9],
-    }
-
-
-DASHA_MARRIAGE_PERMISSION_MIN_SCORE = 2
-
-
-def score_vimshottari_periods(
-    dasha_timeline, d1_positions, d1_ascendant, d9_positions, d9_ascendant
+def correlate_transit_windows_with_dasha(
+    transit_windows, dasha_timeline, d1_positions, d1_ascendant,
+    d9_positions, d9_ascendant
 ):
-    """Score Dasha lords individually and rank MD first, then AD, then PD."""
-    scored_periods = []
-    for dasha_period in dasha_timeline.get("intervals", []):
-        active_levels = [
-            ("Mahadasha", dasha_period["mahadasha"]),
-            ("Antardasha", dasha_period["antardasha"]),
-            ("Pratyantardasha", dasha_period["pratyantardasha"]),
-        ]
-        level_results = []
-        level_priority_order = {"Mahadasha": 0, "Antardasha": 1, "Pratyantardasha": 2}
-        d1_dasha_score = 0
-        d9_score = 0
-        venus_bonus = 0
-        jupiter_bonus = 0
-        rahu_bonus = 0
-        moon_bonus = 0
-
-        # First evaluate the three running Vimshottari lords.
-        for level, lord in active_levels:
-            d1_result = score_dasha_lord_in_d1(lord, d1_positions, d1_ascendant)
-            d9_result = score_dasha_lord_in_d9(lord, d9_positions, d9_ascendant)
-            d1_dasha_score += d1_result["score"]
-            d9_score += d9_result["score"]
-            lord_venus_bonus = 1 if lord == "Venus" else 0
-            lord_jupiter_bonus = 1 if lord == "Jupiter" else 0
-            lord_rahu_bonus = 1 if lord == "Rahu" else 0
-            lord_moon_bonus = 1 if lord == "Moon" else 0
-            venus_bonus += lord_venus_bonus
-            jupiter_bonus += lord_jupiter_bonus
-            rahu_bonus += lord_rahu_bonus
-            moon_bonus += lord_moon_bonus
-            nak_info = natal_nakshatra_lord_for_planet(lord, d1_positions)
-            level_results.append({
-                "level": level,
-                "lord": lord,
-                "d1_score": d1_result["score"],
-                "d1_details": d1_result["details"],
-                "d9_score": d9_result["score"],
-                "d9_details": d9_result["details"],
-                "venus_bonus": lord_venus_bonus,
-                "jupiter_bonus": lord_jupiter_bonus,
-                "rahu_bonus": lord_rahu_bonus,
-                "moon_bonus": lord_moon_bonus,
-                "nakshatra_lord_score": 0,
-                "priority_score": 0,
-                "natal_nakshatra": nak_info["nakshatra"] if nak_info else "Unavailable",
-                "natal_nakshatra_pada": nak_info["pada"] if nak_info else None,
-                "natal_nakshatra_lord": nak_info["lord"] if nak_info else "Unavailable",
-            })
-
-        # Evaluate each distinct natal Nakshatra lord once. If it is already
-        # an active MD/AD/PD lord, its placement has already been scored above.
-        nakshatra_groups = {}
-        for level, planet in active_levels:
-            nak_info = natal_nakshatra_lord_for_planet(planet, d1_positions)
-            if not nak_info:
+    """Split transit windows at Antardasha boundaries; score MD and AD only."""
+    correlated = []
+    for transit_window in transit_windows:
+        transit_start = datetime.combine(transit_window["start_date"], time.min)
+        transit_end = datetime.combine(
+            transit_window["end_date"] + timedelta(days=1), time.min
+        )
+        for dasha_period in dasha_timeline.get("intervals", []):
+            segment_start = max(transit_start, dasha_period["start"])
+            segment_end = min(transit_end, dasha_period["end"])
+            if segment_start >= segment_end:
                 continue
-            nak_lord = nak_info["lord"]
-            group = nakshatra_groups.setdefault(nak_lord, {
-                "nakshatra_lord": nak_lord,
-                "sources": [],
-                "source_levels": [],
-                "nakshatras": [],
-            })
-            group["sources"].append(f"{level} {planet}")
-            group["source_levels"].append(level)
-            group["nakshatras"].append(
-                f"{planet}: {nak_info['nakshatra']} Pada {nak_info['pada']}"
-            )
 
-        d1_nakshatra_score = 0
-        d9_nakshatra_score = 0
-        nakshatra_lord_results = []
-        for nak_lord, group in nakshatra_groups.items():
-            active_as = [
-                level for level, active_lord in active_levels if active_lord == nak_lord
-            ]
-            if active_as:
-                n_d1_score = 0
-                n_d1_details = [f"already scored as active {', '.join(active_as)} lord"]
-                n_d9_score = 0
-                n_d9_details = [f"already scored as active {', '.join(active_as)} lord"]
-                counted_separately = False
-            else:
-                n_d1 = score_dasha_lord_in_d1(nak_lord, d1_positions, d1_ascendant)
-                n_d9 = score_dasha_lord_in_d9(nak_lord, d9_positions, d9_ascendant)
-                n_d1_score, n_d1_details = n_d1["score"], n_d1["details"]
-                n_d9_score, n_d9_details = n_d9["score"], n_d9["details"]
-                d1_nakshatra_score += n_d1_score
-                d9_nakshatra_score += n_d9_score
-                counted_separately = True
+            level_results = []
+            d1_dasha_score = 0
+            d9_score = 0
+            venus_bonus = 0
+            for level, lord in (
+                ("Mahadasha", dasha_period["mahadasha"]),
+                ("Antardasha", dasha_period["antardasha"]),
+            ):
+                d1_result = score_dasha_lord_in_d1(lord, d1_positions, d1_ascendant)
+                d9_result = score_dasha_lord_in_d9(lord, d9_positions, d9_ascendant)
+                d1_dasha_score += d1_result["score"]
+                d9_score += d9_result["score"]
+                lord_venus_bonus = 2 if lord == "Venus" else 0
+                venus_bonus += lord_venus_bonus
+                level_results.append({
+                    "level": level,
+                    "lord": lord,
+                    "d1_score": d1_result["score"],
+                    "d1_details": d1_result["details"],
+                    "d9_score": d9_result["score"],
+                    "d9_details": d9_result["details"],
+                    "venus_bonus": lord_venus_bonus,
+                })
 
-                # Count each distinct Nakshatra lord once, under the highest-
-                # priority source level (MD before AD before PD).
-                source_levels = group.get("source_levels", [])
-                if source_levels:
-                    primary_source_level = min(
-                        source_levels,
-                        key=lambda name: level_priority_order.get(name, 99),
-                    )
-                    for level_result in level_results:
-                        if level_result["level"] == primary_source_level:
-                            level_result["nakshatra_lord_score"] += n_d1_score + n_d9_score
-                            break
-
-            nakshatra_lord_results.append({
-                "nakshatra_lord": nak_lord,
-                "sources": group["sources"],
-                "nakshatras": group["nakshatras"],
-                "active_as": active_as,
-                "counted_separately": counted_separately,
-                "d1_score": n_d1_score,
-                "d1_details": n_d1_details,
-                "d9_score": n_d9_score,
-                "d9_details": n_d9_details,
+            transit_score = int(transit_window["score"])
+            total_score = transit_score + d1_dasha_score + d9_score + venus_bonus
+            end_inclusive = segment_end - timedelta(microseconds=1)
+            correlated.append({
+                "start_datetime": segment_start,
+                "end_datetime": end_inclusive,
+                "start_date": segment_start.date(),
+                "end_date": end_inclusive.date(),
+                "mahadasha": dasha_period["mahadasha"],
+                "antardasha": dasha_period["antardasha"],
+                "transit_score": transit_score,
+                "d1_dasha_score": d1_dasha_score,
+                "d9_score": d9_score,
+                "venus_bonus": venus_bonus,
+                "total_score": total_score,
+                "transit_signs": transit_window["transit_signs"],
+                "activations": transit_window["activations"],
+                "dasha_level_scores": level_results,
             })
 
-        # Each level's priority score includes its own D1/D9 links, bonuses,
-        # and any separately-counted Nakshatra-lord link attributed to it.
-        for level_result in level_results:
-            level_result["priority_score"] = (
-                level_result["d1_score"] + level_result["d9_score"]
-                + level_result["nakshatra_lord_score"]
-                + level_result["venus_bonus"] + level_result["jupiter_bonus"]
-                + level_result["rahu_bonus"] + level_result["moon_bonus"]
-            )
-        priority_by_level = {
-            item["level"]: item["priority_score"] for item in level_results
-        }
-        mahadasha_priority_score = priority_by_level.get("Mahadasha", 0)
-        antardasha_priority_score = priority_by_level.get("Antardasha", 0)
-        pratyantardasha_priority_score = priority_by_level.get("Pratyantardasha", 0)
-
-        # MD and AD must independently permit marriage before PD can refine timing.
-        mahadasha_allows_marriage = (
-            mahadasha_priority_score >= DASHA_MARRIAGE_PERMISSION_MIN_SCORE
-        )
-        antardasha_allows_marriage = (
-            antardasha_priority_score >= DASHA_MARRIAGE_PERMISSION_MIN_SCORE
-        )
-        pratyantardasha_support_score = pratyantardasha_priority_score
-        marriage_allowed = (
-            mahadasha_allows_marriage and antardasha_allows_marriage
-        )
-        if not mahadasha_allows_marriage:
-            marriage_gate_status = (
-                f"Blocked: MD below {DASHA_MARRIAGE_PERMISSION_MIN_SCORE}-point threshold"
-            )
-        elif not antardasha_allows_marriage:
-            marriage_gate_status = (
-                f"Blocked: AD below {DASHA_MARRIAGE_PERMISSION_MIN_SCORE}-point threshold"
-            )
-        else:
-            marriage_gate_status = "Eligible: MD and AD permit; PD refines timing"
-
-        dasha_activation_score = (
-            d1_dasha_score + d9_score
-            + d1_nakshatra_score + d9_nakshatra_score
-            + venus_bonus + jupiter_bonus + rahu_bonus + moon_bonus
-        )
-        period_end_inclusive = dasha_period["end"] - timedelta(microseconds=1)
-        scored_periods.append({
-            "start_datetime": dasha_period["start"],
-            "end_datetime": period_end_inclusive,
-            "start_date": dasha_period["start"].date(),
-            "end_date": period_end_inclusive.date(),
-            "mahadasha": dasha_period["mahadasha"],
-            "antardasha": dasha_period["antardasha"],
-            "pratyantardasha": dasha_period["pratyantardasha"],
-            "transit_score": 0,
-            "d1_dasha_score": d1_dasha_score,
-            "d9_score": d9_score,
-            "d1_nakshatra_score": d1_nakshatra_score,
-            "d9_nakshatra_score": d9_nakshatra_score,
-            "nakshatra_lord_results": nakshatra_lord_results,
-            "venus_bonus": venus_bonus,
-            "jupiter_bonus": jupiter_bonus,
-            "rahu_bonus": rahu_bonus,
-            "moon_bonus": moon_bonus,
-            "mahadasha_priority_score": mahadasha_priority_score,
-            "antardasha_priority_score": antardasha_priority_score,
-            "pratyantardasha_priority_score": pratyantardasha_priority_score,
-            "mahadasha_allows_marriage": mahadasha_allows_marriage,
-            "antardasha_allows_marriage": antardasha_allows_marriage,
-            "pratyantardasha_support_score": pratyantardasha_support_score,
-            "marriage_allowed": marriage_allowed,
-            "marriage_gate_status": marriage_gate_status,
-            "dasha_activation_score": dasha_activation_score,
-            "total_score": dasha_activation_score,
-            "transit_signs": {},
-            "activations": [],
-            "dasha_level_scores": level_results,
-        })
-
-    # Only periods passing both MD and AD permission gates are eligible.
-    # Among eligible periods, rank MD first, then AD, then PD.
-    scored_periods.sort(key=lambda item: (
-        not item["marriage_allowed"],
-        -item["mahadasha_priority_score"],
-        -item["antardasha_priority_score"],
-        -item["pratyantardasha_priority_score"],
-        item["start_datetime"],
+    correlated.sort(key=lambda item: (
+        -item["total_score"], -item["transit_score"], item["start_datetime"]
     ))
-    return scored_periods
+    return correlated
 
 
+def _iso_for_grok(value):
+    """Convert Python date/datetime objects to clear ISO strings for Grok."""
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return str(value) if value is not None else None
 
-def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start_date, end_date):
-    """Build a compact prompt with separate Dasha and transit datasets."""
-    planet_codes = {
-        "Sun": "Su", "Moon": "Mo", "Mars": "Ma", "Mercury": "Me",
-        "Jupiter": "Ju", "Venus": "Ve", "Saturn": "Sa",
-        "Rahu": "Ra", "Rahu (Mean)": "Ra", "Ketu": "Ke",
+
+def _marriage_position_snapshot(positions, ascendant=None):
+    """Build a compact, consistent chart-position snapshot for the AI prompt."""
+    rows = []
+    asc_sign_index = None
+    if isinstance(ascendant, dict):
+        asc_sign_index = ascendant.get("sign_index")
+    for name, placement in (positions or {}).items():
+        sign_index = placement.get("sign_index")
+        house = placement.get("house")
+        if house is None and sign_index is not None and asc_sign_index is not None:
+            house = ((int(sign_index) - int(asc_sign_index)) % 12) + 1
+        rows.append({
+            "planet": name,
+            "sign": placement.get("sign"),
+            "degree_in_sign": placement.get("degree"),
+            "whole_sign_house": house,
+            "retrograde": placement.get("retrograde"),
+        })
+    return rows
+
+
+def build_grok_marriage_analysis_payload(chart, transit_result, max_bridge_gap_days=120):
+    """Prepare the complete chart and calculated marriage windows for Grok.
+
+    All candidate windows are retained and sorted chronologically so Grok can
+    compare recurring signatures across separated periods rather than seeing
+    only the highest-scoring rows from the display table.
+    """
+    d1_positions = chart.get("positions", {})
+    d9_positions = chart.get("d9_positions", {})
+    d1_ascendant = chart.get("ascendant", {})
+    d9_ascendant = chart.get("d9_ascendant", {})
+    asc_sign_index = d1_ascendant.get("sign_index")
+    seventh_sign_index = ((int(asc_sign_index) + 6) % 12) if asc_sign_index is not None else None
+    seventh_sign = RASHIS[seventh_sign_index] if seventh_sign_index is not None else None
+    first_sign = d1_ascendant.get("sign")
+    first_lord = SIGN_LORDS.get(first_sign) if first_sign else None
+    seventh_lord = SIGN_LORDS.get(seventh_sign) if seventh_sign else None
+
+    raw_windows = transit_result.get("windows", []) or []
+    correlated = transit_result.get("correlated_windows", []) or []
+    chronological = sorted(
+        correlated,
+        key=lambda item: (item.get("start_datetime"), item.get("end_datetime")),
+    )
+
+    def period_signals(window):
+        signals = set()
+        for activation in window.get("activations", []) or []:
+            signals.add(
+                "Transit: " + ":".join(str(activation.get(k, "")) for k in ("planet", "target", "method"))
+            )
+        for level in window.get("dasha_level_scores", []) or []:
+            lord = level.get("lord", "")
+            level_name = level.get("level", "")
+            signals.add(f"Dasha lord: {level_name} {lord}")
+            for detail in level.get("d1_details", []) or []:
+                signals.add(f"D1 {level_name} {lord}: {detail}")
+            for detail in level.get("d9_details", []) or []:
+                signals.add(f"D9 {level_name} {lord}: {detail}")
+            if level.get("venus_bonus"):
+                signals.add(f"Venus Karaka bonus: {level_name} {lord}")
+        if window.get("mahadasha") and window.get("mahadasha") != "—":
+            signals.add(f"Mahadasha: {window['mahadasha']}")
+        if window.get("antardasha") and window.get("antardasha") != "—":
+            signals.add(f"Antardasha: {window['antardasha']}")
+        return signals
+
+    period_rows = []
+    previous_window = None
+    previous_signals = set()
+    for index, window in enumerate(chronological, start=1):
+        start_dt = window.get("start_datetime")
+        end_dt = window.get("end_datetime")
+        start_date = window.get("start_date") or (start_dt.date() if isinstance(start_dt, datetime) else None)
+        end_date = window.get("end_date") or (end_dt.date() if isinstance(end_dt, datetime) else None)
+        signals = period_signals(window)
+        gap_days = None
+        shared = []
+        if previous_window is not None:
+            previous_end = previous_window.get("end_date")
+            if previous_end is None and isinstance(previous_window.get("end_datetime"), datetime):
+                previous_end = previous_window["end_datetime"].date()
+            if start_date is not None and previous_end is not None:
+                gap_days = max(0, (start_date - previous_end).days - 1)
+            shared = sorted(signals.intersection(previous_signals))
+
+        level_breakdown = []
+        for level in window.get("dasha_level_scores", []) or []:
+            level_breakdown.append({
+                "level": level.get("level"),
+                "lord": level.get("lord"),
+                "D1_7th_house_score": level.get("d1_score"),
+                "D1_reasons": level.get("d1_details", []),
+                "D9_1st_7th_score": level.get("d9_score"),
+                "D9_reasons": level.get("d9_details", []),
+                "Venus_karaka_bonus": level.get("venus_bonus", 0),
+            })
+
+        period_rows.append({
+            "chronological_id": index,
+            "start": _iso_for_grok(start_dt or start_date),
+            "end": _iso_for_grok(end_dt or end_date),
+            "mahadasha": window.get("mahadasha"),
+            "antardasha": window.get("antardasha"),
+            "transit_score": window.get("transit_score", 0),
+            "D1_dasha_score": window.get("d1_dasha_score", 0),
+            "D9_dasha_score": window.get("d9_score", 0),
+            "Venus_bonus": window.get("venus_bonus", 0),
+            "combined_screening_score": window.get("total_score", 0),
+            "transit_signs": window.get("transit_signs", {}),
+            "transit_activations": window.get("activations", []),
+            "Dasha_lord_breakdown": level_breakdown,
+            "gap_days_from_previous_candidate": gap_days,
+            "signals_shared_with_previous_candidate": shared,
+        })
+        previous_window = window
+        previous_signals = signals
+
+    dasha_intervals = []
+    if transit_result.get("dasha_timeline"):
+        for period in transit_result["dasha_timeline"].get("intervals", []) or []:
+            dasha_intervals.append({
+                "start": _iso_for_grok(period.get("start")),
+                "end": _iso_for_grok(period.get("end")),
+                "mahadasha": period.get("mahadasha"),
+                "antardasha": period.get("antardasha"),
+            })
+
+    return {
+        "chart": {
+            "name": chart.get("name"),
+            "birth_datetime_local": _iso_for_grok(chart.get("birth_local")),
+            "birthplace": chart.get("place"),
+            "zodiac_settings": "Sidereal zodiac, Lahiri ayanamsa; whole-sign houses",
+            "D1_ascendant": d1_ascendant,
+            "D1_7th_house_sign": seventh_sign,
+            "D1_1st_lord": first_lord,
+            "D1_7th_lord": seventh_lord,
+            "D1_positions": _marriage_position_snapshot(d1_positions, d1_ascendant),
+            "D9_ascendant": d9_ascendant,
+            "D9_positions": _marriage_position_snapshot(d9_positions, d9_ascendant),
+        },
+        "analysis_range": {
+            "start": _iso_for_grok(transit_result.get("start_date")),
+            "end": _iso_for_grok(transit_result.get("end_date")),
+            "mode": transit_result.get("analysis_mode", "both"),
+            "minimum_transit_score": transit_result.get("minimum_score"),
+            "max_gap_days_to_consider_for_shared_window": int(max_bridge_gap_days),
+        },
+        "scoring_method": {
+            "transits": (
+                "Saturn and Jupiter are scored against the D1 1st house, 7th house, "
+                "1st lord and 7th lord. Occupation of the target sign is +2; a Parashari "
+                "whole-sign aspect is +1."
+            ),
+            "D1_dasha": (
+                "Each running Mahadasha and Antardasha lord is scored separately for "
+                "D1 7th-house occupation, ownership, conjunction with the 7th lord, "
+                "and aspect links."
+            ),
+            "D9_dasha": (
+                "Each running Mahadasha and Antardasha lord is scored for D9 1st/7th "
+                "house occupation, ownership, conjunction with the D9 1st/7th lords, "
+                "and aspect links."
+            ),
+            "Venus_bonus": "+2 when Venus is the Mahadasha lord and +2 when Venus is the Antardasha lord.",
+            "limitations": (
+                "The app uses MD and AD only; Pratyantardasha is not calculated in this version. "
+                "The combined score is a heuristic screening score, not a probability."
+            ),
+        },
+        "raw_transit_windows": [
+            {
+                "start": _iso_for_grok(item.get("start_date")),
+                "end": _iso_for_grok(item.get("end_date")),
+                "score": item.get("score"),
+                "transit_signs": item.get("transit_signs", {}),
+                "activations": item.get("activations", []),
+            }
+            for item in raw_windows
+        ],
+        "vimshottari_intervals_in_range": dasha_intervals,
+        "candidate_periods_chronological": period_rows,
+        "candidate_period_count": len(period_rows),
     }
 
-    def pcode(name):
-        return planet_codes.get(str(name), str(name)[:2])
 
-    dasha_lines = []
-    eligible_rank = 0
-    blocked_rank = 0
-    for item in dasha_periods:
-        if item.get("marriage_allowed"):
-            eligible_rank += 1
-            period_code = f"D{eligible_rank}"
-        else:
-            blocked_rank += 1
-            period_code = f"X{blocked_rank}"
-        active = []
-        for level in item.get("dasha_level_scores", []):
-            nak_name = str(level.get("natal_nakshatra") or "?")
-            try:
-                nak_code = f"N{NAKSHATRAS.index(nak_name) + 1:02d}"
-            except (ValueError, NameError):
-                nak_code = nak_name[:3]
-            active.append(
-                f"{str(level.get('level', '?'))[:1]}{pcode(level.get('lord'))}"
-                f"@{nak_code}.{level.get('natal_nakshatra_pada') or 0}>{pcode(level.get('natal_nakshatra_lord'))}"
-                f"({level.get('d1_score', 0)},{level.get('d9_score', 0)})"
-            )
-
-        nak_lords = []
-        for nk in item.get("nakshatra_lord_results", []):
-            marker = "*" if nk.get("active_as") else ""
-            nak_lords.append(
-                f"{pcode(nk.get('nakshatra_lord'))}{marker}"
-                f"({nk.get('d1_score', 0)},{nk.get('d9_score', 0)})"
-            )
-
-        priority_tuple = (
-            item.get("mahadasha_priority_score", 0),
-            item.get("antardasha_priority_score", 0),
-            item.get("pratyantardasha_priority_score", 0),
-        )
-        score_tuple = (
-            item.get("dasha_activation_score", 0),
-            item.get("d1_dasha_score", 0),
-            item.get("d9_score", 0),
-            item.get("d1_nakshatra_score", 0),
-            item.get("d9_nakshatra_score", 0),
-            item.get("venus_bonus", 0),
-            item.get("jupiter_bonus", 0),
-            item.get("rahu_bonus", 0),
-            item.get("moon_bonus", 0),
-        )
-        dasha_lines.append(
-            f"{period_code}|{item['start_date']:%Y%m%d}-{item['end_date']:%Y%m%d}|"
-            f"{pcode(item.get('mahadasha'))}/{pcode(item.get('antardasha'))}/{pcode(item.get('pratyantardasha'))}|"
-            f"G:{'Y' if item.get('marriage_allowed') else 'N'}|"
-            f"{','.join(map(str, score_tuple))}|PRI:{','.join(map(str, priority_tuple))}|"
-            f"L:{';'.join(active)}|NK:{';'.join(nak_lords)}"
-        )
-
-    transit_lines = []
-    for rank, item in enumerate(transit_windows, start=1):
-        hits = []
-        for activation in item.get("activations", []):
-            target = str(activation.get("target") or "")
-            if target.startswith("1st house"):
-                target_code = "H1"
-            elif target.startswith("7th house"):
-                target_code = "H7"
-            elif target.startswith("1st lord"):
-                target_code = "L1"
-            elif target.startswith("7th lord"):
-                target_code = "L7"
-            elif target == "natal Venus":
-                target_code = "NVe"
-            elif target == "natal Jupiter":
-                target_code = "NJu"
-            elif target == "natal Mars":
-                target_code = "NMa"
-            else:
-                target_code = target[:3]
-            transit_planet = "S" if activation.get("planet") == "Saturn" else "J"
-            method = "O" if activation.get("method") == "over" else "A"
-            hits.append(f"{transit_planet}{target_code}{method}+{activation.get('points', 0)}")
-
-        signs = item.get("transit_signs", {}) or {}
-        transit_lines.append(
-            f"T{rank}|{item['start_date']:%Y%m%d}-{item['end_date']:%Y%m%d}|"
-            f"S{item.get('score', 0)}|Sa:{str(signs.get('Saturn', '?'))[:3]}|"
-            f"Ju:{str(signs.get('Jupiter', '?'))[:3]}|{';'.join(hits) or '-'}"
-        )
-
-    nakshatra_legend = ",".join(
-        f"N{i + 1:02d}={name}" for i, name in enumerate(NAKSHATRAS)
-    )
-    d1_placements = ";".join(
-        f"{pcode(planet)}:{str(data.get('sign', '?'))[:3]}H{data.get('house', '?')}"
-        for planet, data in chart["positions"].items()
-    )
-    d9_placements = ";".join(
-        f"{pcode(planet)}:{str(data.get('sign', '?'))[:3]}H{data.get('house', '?')}"
-        for planet, data in chart["d9_positions"].items()
-    )
-    prompt = "\n".join([
-        "AstroDecoder Vedic marriage timing analysis. Do not recalculate astronomy or scores.",
-        "You are given TWO INDEPENDENT analyses: a Dasha dataset and a Saturn/Jupiter transit dataset.",
-        "They were scored independently. Do NOT merge their scores, do NOT create a combined ranking,",
-        "and do NOT use either method as a tie-breaker for the other.",
-        f"Dasha permission threshold: each of MD and AD must score at least {DASHA_MARRIAGE_PERMISSION_MIN_SCORE} points.",
-        "D entries are eligible only because BOTH the Mahadasha and Antardasha pass the permission threshold. X entries are blocked.",
-        "If the Mahadasha score is below threshold, the entire MD period is not marriage-permissive, regardless of AD or PD scores.",
-        "If the Mahadasha passes but the Antardasha is below threshold, that MD/AD period is not marriage-permissive, regardless of PD score.",
-        "A strong Pratyantardasha can NEVER create a marriage result when either MD or AD fails its permission gate.",
-        "Only after both MD and AD pass, use PD as the final level to refine or strengthen the timing.",
-        "Within eligible D entries, rank Mahadasha priority score first, Antardasha second, Pratyantardasha third, then earlier start date. Aggregate total cannot override this hierarchy.",
-        "Never choose an X entry as a marriage date window. If there are no D entries, the Dasha-based window must be Not identified.",
-        "Each transit window score counts each active Saturn/Jupiter-to-target relationship once: +2 for occupation or +1 for Parashari aspect.",
-        "Do not multiply points by the number of days in a window. Duration only defines the dates during which that same transit configuration remains active.",
-        "There is no separate duration score or duration-based ranking. Rank transit windows only by total points descending; earlier start date breaks equal-point ties.",
-        "The first transit entry T1 is therefore the highest-ranked transit window. You MUST use T1 as the transit-based window.",
-        "Then compare the date ranges qualitatively: identify agreement, overlap, sequence,",
-        "and disagreement between the two independent methods. Both methods have equal status",
-        "as separate evidence streams; one does not break ties in the other.",
-        "PRI tuple order: Mahadasha priority score, Antardasha priority score, Pratyantardasha priority score. D entries pass both MD and AD permission gates; X entries fail at least one gate.",
-        "Aggregate score tuple order (display/reference only): total,D1-active,D9-active,D1-Nak-lords,D9-Nak-lords,Venus,Jupiter,Rahu,Moon. Each named Dasha lord earns +1 at its active MD/AD/PD level and is included in that level's priority score.",
-        "Dasha active detail: M/A/P means MD/AD/PD; planet codes Su Mo Ma Me Ju Ve Sa Ra Ke.",
-        "Active detail format is level+planet@natalNakshatraCode.pada>natalNakshatraLord(D1,D9).",
-        "NK * means that Nakshatra lord is already active as MD/AD/PD and is not separately counted.",
-        "Transit code: S/J=Saturn/Jupiter; H1/H7=1st/7th house; L1/L7=1st/7th lord; NVe/NJu/NMa=natal Venus/Jupiter/Mars targets for female charts; O=occupies; A=aspects.",
-        "Nakshatra legend: " + nakshatra_legend,
-        f"Selected date range: {start_date.isoformat()} to {end_date.isoformat()}.",
-        f"Chart gender: {chart.get('gender', 'Not specified')}.",
-        "Female charts include natal Venus, Jupiter and Mars as transit targets in addition to the D1 1st/7th houses and their lords.",
-        f"D1 Ascendant: {chart['ascendant']['sign']}; D9 Ascendant: {chart['d9_ascendant']['sign']}.",
-        "D1 natal placements (planet:sign/whole-sign house): " + d1_placements,
-        "D9 natal placements (planet:sign/whole-sign house): " + d9_placements,
-        f"DASHA DATASET: {eligible_rank} eligible periods (D entries) and {blocked_rank} blocked periods (X entries). Eligible entries are sorted by MD, then AD, then PD score descending, then start date.",
-        "\n".join(dasha_lines),
-        f"TRANSIT DATASET: {len(transit_lines)} windows, sorted only by unique-configuration total points descending, then start date.",
-        "\n".join(transit_lines),
-        "PREDICTION TASK: Analyse both complete datasets internally, keeping Dasha and transit scoring independent.",
-        "Choose the strongest Dasha date window by copying the dates from D1, the first eligible D entry. If no D entry exists, output Not identified. Never use an X entry; a high PD score cannot override an MD or AD gate failure.",
-        "For the transit-based date window, copy the dates of the pre-ranked first entry T1, ranked only by its unique-configuration total points.",
-        "Then provide an overall date window only when the two methods show a meaningful agreement or sequence. Do not force agreement or invent dates when they conflict.",
-        "STRICT OUTPUT FORMAT — output exactly these three lines and nothing else:",
-        "Dasha-based window: DD Month YYYY – DD Month YYYY (or Not identified)",
-        "Transit-based window: DD Month YYYY – DD Month YYYY (or Not identified)",
-        "Overall favourable window: DD Month YYYY – DD Month YYYY (or No clear overall window)",
-        "Do not include analysis, reasons, planet names, Dasha details, scores, strength labels, probabilities, caveats, introduction or conclusion.",
-        "Use dates within the selected date range. Never invent or extrapolate dates outside the supplied datasets.",
-    ])
-
-    # Keep the complete two-stream dataset inside a conservative on-demand TPM budget.
-    # Never silently truncate either method's rows.
-    max_prompt_chars = 14000
-    if len(prompt) > max_prompt_chars:
+def get_xai_api_key():
+    """Read the xAI/Grok API key from Streamlit secrets or the environment."""
+    try:
+        key = st.secrets.get("XAI_API_KEY", "")
+    except Exception:
+        key = ""
+    key = key or os.getenv("XAI_API_KEY", "")
+    if not key:
         raise RuntimeError(
-            f"The separate complete datasets contain {len(dasha_lines)} Dasha periods and "
-            f"{len(transit_lines)} transit windows ({len(prompt):,} prompt characters), above "
-            f"the safe {max_prompt_chars:,}-character budget. No rows were omitted. Narrow "
-            "the selected date range and run the analysis again."
+            "XAI_API_KEY was not found. Add XAI_API_KEY to .streamlit/secrets.toml "
+            "or set it as a Windows environment variable."
         )
-    return prompt
+    return str(key).strip()
+
+
+def call_grok_marriage_analysis(chart, transit_result, max_bridge_gap_days=120):
+    """Ask xAI Grok to interpret the full chart and all calculated marriage periods."""
+    api_key = get_xai_api_key()
+    analysis_data = build_grok_marriage_analysis_payload(
+        chart, transit_result, max_bridge_gap_days=max_bridge_gap_days
+    )
+    if not analysis_data.get("candidate_periods_chronological"):
+        raise RuntimeError("There are no calculated candidate periods to analyse. Run the marriage-period calculation first.")
+
+    system_prompt = """You are an advanced Vedic astrology research assistant specialising in marriage timing. Your task is to interpret chart factors and pre-calculated timing windows rigorously. You must use the supplied chart and period data as the factual basis. Do not invent placements, dates, aspects, scores or missing calculations. Astrology is interpretive rather than scientifically validated; never present a prediction as certainty or as a statistical probability."""
+    user_prompt = f"""Analyse the supplied AstroDecoder marriage-timing dataset in DETAIL. The objective is to identify the most coherent marriage-timing window by examining repeated patterns across all candidate periods, including periods separated by gaps.
+
+KEY REQUIREMENT — FIND THE BROADER WINDOW THROUGH COMMONALITY
+Do not simply select the single row with the highest combined score. Compare the chronological candidate periods and look for recurring signatures that connect separate periods. A gap does not automatically mean the broader opportunity has ended, but do not fill gaps blindly.
+
+Use the following gap logic:
+1. The configured gap threshold is {int(max_bridge_gap_days)} days. Examine candidate periods separated by no more than this threshold for a possible shared broader window.
+2. Look for commonality across the periods: the same Mahadasha or Antardasha lord; the same D1 7th-house connection of the running lords; repeated D9 1st/7th-house connections; recurring Saturn/Jupiter activations of the D1 marriage factors; and Venus Karaka involvement.
+3. A broader umbrella window may span from the first to the last qualifying sub-window only when there is a meaningful repeated signature. State explicitly that the dates inside the gaps are weaker or inactive intervals; do not describe the entire span as continuously activated.
+4. If the shared pattern is weak, if the Dasha lords change without supporting continuity, or if the gap exceeds the configured threshold, retain separate windows. You may still describe them as recurring episodes if the same chart factors are reactivated later.
+5. Compare the strength and duration of each active sub-window. A shorter period with several independent confirmations may be more important than a longer period with only one weak signal.
+
+ANALYSIS WORKFLOW
+A. Natal promise and chart context: identify the D1 Ascendant, 7th house/sign, 7th lord and relevant placements. Then examine D9 Lagna, D9 7th house and the supplied D9 links. Explain which factors create a meaningful marriage-related foundation and which are missing or mixed. Do not claim that a marriage is promised or denied solely from this scoring dataset.
+
+B. Dasha activation: compare Mahadasha and Antardasha lords individually. Explain their exact D1 and D9 connections using only the provided breakdown. Identify recurring lords and repeated link types across candidate periods. Do not infer Pratyantardasha; it was not calculated.
+
+C. Transit activation: examine Saturn and Jupiter separately. Identify which natal D1 marriage factors are activated, whether by occupation or Parashari aspect, and whether the same transit signatures recur across otherwise separated periods.
+
+D. Cross-period synthesis: cluster related periods by shared signals, not just by date proximity. For each cluster, report (i) broad start–end envelope, (ii) actual active sub-windows, (iii) intervening gap lengths, (iv) common planetary/Dasha/house factors, (v) what changes between sub-windows, and (vi) why the cluster should or should not be treated as one broader opportunity window.
+
+E. Final prioritisation: identify one primary broader window if the data supports it, then secondary windows. Use exact dates from the data. If no single coherent broader window emerges, say so and provide the separate strongest windows instead. Do not invent a month or year beyond the supplied dates.
+
+OUTPUT FORMAT
+1. Natal marriage factors (D1 and D9)
+2. Repeated timing signatures (the common factors across periods)
+3. Primary broad window (or state that no unified window is supported)
+4. Peak sub-windows inside it, with exact dates and strongest evidence
+5. Gap analysis — show each gap and explain whether commonality justifies keeping the periods in one umbrella window
+6. Secondary windows and weaker periods
+7. Overall synthesis and limitations
+
+IMPORTANT RULES
+- Use all {len(analysis_data['candidate_periods_chronological'])} candidate periods supplied, not just the highest-scoring rows.
+- The combined score is a heuristic ranking aid, not a probability, percentage, or guarantee of marriage.
+- Do not create unsupported rules or add unprovided planetary transits, dashas, divisional charts, yogas or aspects.
+- Clearly distinguish directly calculated app factors from your interpretive synthesis.
+- If the chart data or calculation method is insufficient to decide between two windows, explain the limitation rather than forcing one answer.
+- Use exact dates and a clear, moderately detailed explanation. Do not expose private chain-of-thought; provide concise evidence-based reasoning.
+
+DATASET
+{json.dumps(analysis_data, ensure_ascii=False, indent=2)}
+"""
+    request_payload = {
+        "model": "grok-4.7",
+        "input": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "reasoning": {"effort": "high"},
+        "max_output_tokens": 6500,
+        "store": False,
+    }
+    request = Request(
+        "https://api.x.ai/v1/responses",
+        data=json.dumps(request_payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "AstroDecoder/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=180) as response:
+            response_data = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:1200]
+        raise RuntimeError(f"xAI Grok API HTTP {exc.code}: {detail}") from exc
+    except (URLError, TimeoutError) as exc:
+        raise RuntimeError(f"Could not connect to xAI Grok: {exc}") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise RuntimeError(f"xAI Grok returned unreadable JSON: {exc}") from exc
+
+    api_error = response_data.get("error") if isinstance(response_data, dict) else None
+    if api_error:
+        raise RuntimeError(f"xAI Grok API error: {api_error}")
+
+    text_parts = []
+    for output_item in response_data.get("output", []) or []:
+        if output_item.get("type") == "message":
+            for content_item in output_item.get("content", []) or []:
+                if content_item.get("type") == "output_text" and content_item.get("text"):
+                    text_parts.append(content_item["text"])
+    answer = "\n\n".join(text_parts).strip()
+    if not answer:
+        answer = str(response_data.get("output_text", "") or "").strip()
+    if not answer:
+        status = response_data.get("status", "unknown")
+        incomplete = response_data.get("incomplete_details") or {}
+        raise RuntimeError(
+            "xAI Grok returned no readable analysis. "
+            f"Response status: {status}; details: {incomplete or 'none'}"
+        )
+    return answer
+
 
 def draw_north_indian_chart(positions, ascendant, chart_title="D1\nRASHI"):
     """Draw a North Indian chart with the planet degrees inside each cell."""
@@ -2183,8 +1827,7 @@ def draw_north_indian_chart(positions, ascendant, chart_title="D1\nRASHI"):
 
 def create_pdf(name, birth_local, place, latitude, longitude,
                timezone_name, ascendant, navamsa_ascendant,
-               d1_chart_png, d9_chart_png, positions, d9_positions,
-               gender="Not specified"):
+               d1_chart_png, d9_chart_png, positions, d9_positions):
     """Create a detailed chart report with D1/D9 tables and Parashari status."""
     buffer = BytesIO()
     doc = SimpleDocTemplate(
@@ -2226,7 +1869,6 @@ def create_pdf(name, birth_local, place, latitude, longitude,
         Spacer(1, 3 * mm),
         Paragraph(
             f"<b>Name:</b> {safe_name} &nbsp;&nbsp; "
-            f"<b>Gender:</b> {escape(gender or 'Not specified')} &nbsp;&nbsp; "
             f"<b>Birth:</b> {birth_local.strftime('%d %B %Y, %H:%M %Z')} &nbsp;&nbsp; "
             f"<b>Place:</b> {safe_place}<br/>"
             f"<b>Coordinates:</b> {latitude:.5f}, {longitude:.5f} &nbsp;&nbsp; "
@@ -2386,141 +2028,36 @@ st.markdown(
     unsafe_allow_html=True
 )
 
-# Dedicated navigation for chart calculation and locally stored birth profiles.
-# The pending flag is applied before the radio widget is instantiated, so opening
-# a saved entry can safely return to the calculator on the next Streamlit rerun.
-if st.session_state.pop("_navigate_to_chart_calculator", False):
-    st.session_state["astrodecoder_page"] = "Chart Calculator"
-
-app_page = st.sidebar.radio(
-    "AstroDecoder",
-    ["Chart Calculator", "Stored Charts"],
-    key="astrodecoder_page",
+# The browser component stores only birth details. Opening an entry sends those
+# details back to Python so AstroDecoder can refill the form and recalculate D1/D9.
+saved_open_event = _saved_birth_component(
+    mode="select", key="saved_birth_selector", default=None
 )
-
-if app_page == "Stored Charts":
-    st.markdown("### Stored Charts")
-    st.caption(
-        "Saved birth profiles on this browser. Open an entry to refill the birth "
-        "details and recalculate its D1 and D9 charts, or delete an entry you no "
-        "longer need."
-    )
-    saved_open_event = _saved_birth_component(
-        mode="select", key="stored_charts_selector", default=None
-    )
-    if (isinstance(saved_open_event, dict)
-            and saved_open_event.get("action") == "open"
-            and saved_open_event.get("event_id") != st.session_state.get("last_saved_open_event")):
-        profile = saved_open_event.get("profile", {})
-        try:
-            st.session_state["person_name_input"] = str(profile.get("name") or "")
-            st.session_state["gender_input"] = _normalize_birth_gender(profile.get("gender"))
-            st.session_state["birth_date_input"] = date.fromisoformat(profile["birth_date"])
-            st.session_state["birth_time_input"] = time.fromisoformat(profile["birth_time"])
-            st.session_state["birthplace_query"] = str(profile.get("place") or "")
-            st.session_state["selected_birthplace"] = str(profile.get("place") or "")
-            st.session_state["birthplace_choice"] = None
-            st.session_state["latitude_input"] = float(profile["latitude"])
-            st.session_state["longitude_input"] = float(profile["longitude"])
-            st.session_state["timezone_input"] = str(profile["timezone_name"])
-            st.session_state["last_saved_open_event"] = saved_open_event.get("event_id")
-            st.session_state["_auto_calculate_saved_birth"] = True
-            st.session_state.pop("chart_result", None)
-            st.session_state["_navigate_to_chart_calculator"] = True
-            st.rerun()
-        except (KeyError, TypeError, ValueError) as exc:
-            st.error(f"This saved birth profile is incomplete or invalid: {exc}")
-    st.stop()
-
-st.markdown("### Paste birth details")
-st.caption(
-    "Paste a short biography or labelled birth details. AstroDecoder extracts the "
-    "name, date, local birth time and birthplace, resolves the location, fills the "
-    "form and calculates D1/D9 automatically."
-)
-pasted_birth_text = st.text_area(
-    "Birth details text",
-    key="pasted_birth_details_text",
-    height=110,
-    placeholder=(
-        "Name: Rajiv Gandhi\n"
-        "Date of birth: 20 August 1944\n"
-        "Time of birth: 06:33 AM\n"
-        "Place of birth: Mumbai, Maharashtra, India"
-    ),
-)
-paste_col, paste_hint_col = st.columns([1, 2])
-with paste_col:
-    parse_and_calculate = st.button(
-        "Extract details and calculate charts",
-        type="primary",
-        use_container_width=True,
-        key="parse_pasted_birth_details",
-        disabled=not pasted_birth_text.strip(),
-    )
-with paste_hint_col:
-    st.caption("AstroDecoder fills labelled fields locally. If it cannot identify the person's name, Groq is used to extract it from the pasted text when configured.")
-
-if parse_and_calculate:
+if (isinstance(saved_open_event, dict)
+        and saved_open_event.get("action") == "open"
+        and saved_open_event.get("event_id") != st.session_state.get("last_saved_open_event")):
+    profile = saved_open_event.get("profile", {})
     try:
-        parsed_birth = parse_birth_details_text(pasted_birth_text)
-        # Populate the form fields as soon as extraction succeeds, even if the
-        # subsequent worldwide birthplace lookup needs correction.
-        extracted_name = str(parsed_birth.get("name") or "").strip()
-        if extracted_name:
-            st.session_state["person_name_input"] = extracted_name
-        st.session_state["gender_input"] = _normalize_birth_gender(parsed_birth.get("gender"))
-        st.session_state["birth_date_input"] = parsed_birth["birth_date"]
-        st.session_state["birth_time_input"] = parsed_birth["birth_time"]
-
-        geoapify_key_for_paste = get_geoapify_api_key()
-        if not geoapify_key_for_paste:
-            raise RuntimeError(
-                "Add GEOAPIFY_API_KEY in Streamlit Cloud Secrets to resolve the birthplace "
-                "to coordinates and timezone."
-            )
-        location_matches = search_places(parsed_birth["place"], geoapify_key_for_paste)
-        if not location_matches:
-            raise RuntimeError(
-                f"Geoapify could not locate '{parsed_birth['place']}'. "
-                "Include a town/city, state and country in the pasted text."
-            )
-        selected_match = location_matches[0]
-        timezone_value = str(selected_match.get("timezone") or "").strip()
-        if not timezone_value:
-            timezone_value = "Asia/Kolkata" if "India" in selected_match["label"] else ""
-        if not timezone_value:
-            raise RuntimeError(
-                f"Could not determine the timezone for {selected_match['label']}. "
-                "Please enter the birth details manually and verify its timezone."
-            )
-        ZoneInfo(timezone_value)
-
-        st.session_state["birthplace_query"] = selected_match["label"]
-        st.session_state["selected_birthplace"] = selected_match["label"]
+        st.session_state["person_name_input"] = str(profile.get("name") or "")
+        st.session_state["birth_date_input"] = date.fromisoformat(profile["birth_date"])
+        st.session_state["birth_time_input"] = time.fromisoformat(profile["birth_time"])
+        st.session_state["birthplace_query"] = str(profile.get("place") or "")
+        st.session_state["selected_birthplace"] = str(profile.get("place") or "")
         st.session_state["birthplace_choice"] = None
-        st.session_state["birthplace_options"] = {selected_match["label"]: selected_match}
-        st.session_state["latitude_input"] = float(selected_match["latitude"])
-        st.session_state["longitude_input"] = float(selected_match["longitude"])
-        st.session_state["timezone_input"] = timezone_value
-        st.session_state["_auto_calculate_pasted_birth"] = True
-        st.session_state["_pasted_birth_notice"] = (
-            f"Extracted using {parsed_birth['method']}; birthplace matched to "
-            f"{selected_match['label']} ({timezone_value})."
-        )
+        st.session_state["latitude_input"] = float(profile["latitude"])
+        st.session_state["longitude_input"] = float(profile["longitude"])
+        st.session_state["timezone_input"] = str(profile["timezone_name"])
+        st.session_state["last_saved_open_event"] = saved_open_event.get("event_id")
+        st.session_state["_auto_calculate_saved_birth"] = True
+        st.session_state.pop("chart_result", None)
         st.rerun()
-    except Exception as exc:
-        st.error(f"Could not extract and calculate the pasted birth details: {exc}")
+    except (KeyError, TypeError, ValueError) as exc:
+        st.error(f"This saved birth profile is incomplete or invalid: {exc}")
 
-paste_notice = st.session_state.pop("_pasted_birth_notice", None)
-if paste_notice:
-    st.success(paste_notice)
-
-st.divider()
 st.markdown("### Birth details")
 st.caption(
-    "Search for a birthplace anywhere in the world. Include the country name "
-    "to distinguish places with similar names; the selected location fills its coordinates and timezone."
+    "Enter the birthplace and its coordinates. For locations in India, "
+    "the timezone is normally Asia/Kolkata."
 )
 
 default_lat = 26.1200
@@ -2532,14 +2069,6 @@ default_tz = "Asia/Kolkata"
 c1, c2 = st.columns(2)
 with c1:
     person_name = st.text_input("Name (optional)", key="person_name_input", placeholder="Enter name")
-    if "gender_input" not in st.session_state:
-        st.session_state["gender_input"] = "Not specified"
-    gender = st.selectbox(
-        "Gender",
-        options=["Not specified", "Male", "Female"],
-        key="gender_input",
-        help="Female marriage-transit scoring also includes natal Venus, Jupiter and Mars.",
-    )
     if "default_birth_date" not in st.session_state:
         today = date.today()
         start_year = max(1900, today.year - 70)
@@ -2561,7 +2090,7 @@ with c1:
     birth_time = st.time_input("Local birth time", key="birth_time_input")
     place_query = st.text_input(
         "Birthplace", key="birthplace_query", on_change=clear_selected_birthplace,
-        placeholder="City, town or village, country (e.g. Dhaka, India or London, UK)"
+        placeholder="Start typing a city, town or village (e.g. Dhaka, Bihar)"
     )
     geoapify_key = get_geoapify_api_key()
     place_matches = []
@@ -2617,9 +2146,8 @@ with c2:
 place = st.session_state.get("selected_birthplace") or place_query.strip()
 submitted = st.button("Calculate D1 + D9 charts", type="primary", use_container_width=True)
 auto_calculate_saved = st.session_state.pop("_auto_calculate_saved_birth", False)
-auto_calculate_pasted = st.session_state.pop("_auto_calculate_pasted_birth", False)
 
-if submitted or auto_calculate_saved or auto_calculate_pasted:
+if submitted or auto_calculate_saved:
     try:
         timezone_name = timezone_name.strip()
         local_zone = ZoneInfo(timezone_name)
@@ -2639,7 +2167,6 @@ if submitted or auto_calculate_saved or auto_calculate_pasted:
         d9_positions, d9_ascendant = build_d9(positions, ascendant)
         st.session_state["chart_result"] = {
             "name": person_name,
-            "gender": _normalize_birth_gender(gender),
             "birth_local": local_birth,
             "place": place or "Not specified",
             "latitude": float(latitude),
@@ -2659,10 +2186,6 @@ if submitted or auto_calculate_saved or auto_calculate_pasted:
         st.error(f"Could not calculate the chart: {exc}")
 
 result = st.session_state.get("chart_result")
-if result:
-    # Gender changes apply immediately to transit rules; D1/D9 placements do not change.
-    result["gender"] = _normalize_birth_gender(gender)
-    st.session_state["chart_result"] = result
 if result and "d9_positions" not in result:
     # Rebuild D9 if a previous D1-only result is still in this Streamlit session.
     result["d9_positions"], result["d9_ascendant"] = build_d9(
@@ -2671,7 +2194,6 @@ if result and "d9_positions" not in result:
 if result:
     st.divider()
     st.markdown("### D1 — Rashi &nbsp;&nbsp;&nbsp;&nbsp; D9 — Navamsa", unsafe_allow_html=True)
-    st.caption(f"Chart gender: {result.get('gender', 'Not specified')}")
     col_d1, col_d9 = st.columns(2, gap="large")
 
     d1_fig = draw_north_indian_chart(
@@ -2705,7 +2227,6 @@ if result:
 
     chart_signature = json.dumps({
         "birth": result["birth_local"].isoformat(),
-        "gender": result.get("gender", "Not specified"),
         "positions": {
             name: [p["longitude"], p["house"]]
             for name, p in result["positions"].items()
@@ -2715,226 +2236,59 @@ if result:
         st.session_state.pop("single_planet_prediction", None)
         st.session_state.pop("single_planet_prediction_error", None)
         st.session_state.pop("marriage_transit_result", None)
-        st.session_state.pop("marriage_ai_window_result", None)
-        st.session_state["vim_sequence_level"] = "md"
-        st.session_state.pop("vim_sequence_selected_md", None)
-        st.session_state.pop("vim_sequence_selected_ad", None)
-        st.session_state.pop("vim_sequence_md_table", None)
-        st.session_state.pop("vim_sequence_ad_table", None)
-        st.session_state.pop("vim_sequence_pd_table", None)
         st.session_state["planet_prediction_chart_signature"] = chart_signature
 
     st.divider()
-    st.subheader("Vimshottari Dasha — full 120-year sequence")
-    india_now = datetime.now(ZoneInfo("Asia/Kolkata"))
-    india_today = india_now.date()
+    st.subheader("Vimshottari Dasha — current period")
+    india_today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
     current_dasha_timeline = calculate_vimshottari_timeline(
         result["positions"]["Moon"]["longitude"], result["birth_local"],
         india_today, india_today,
-    )
-    full_vimshottari = build_full_vimshottari_sequence(
-        result["positions"]["Moon"]["longitude"], result["birth_local"], india_now
     )
     current_dasha = get_vimshottari_at(
         current_dasha_timeline, datetime.combine(india_today, time(12, 0))
     )
     st.caption(
-        f"Birth Moon: {full_vimshottari['birth_nakshatra']} Nakshatra, "
-        f"Pada {full_vimshottari['birth_pada']} · "
-        f"Nakshatra lord: {full_vimshottari['birth_nakshatra_lord']} · "
+        f"Birth Moon: {current_dasha_timeline['birth_nakshatra']} Nakshatra, "
+        f"Pada {current_dasha_timeline['birth_pada']} · "
+        f"Nakshatra lord: {current_dasha_timeline['birth_nakshatra_lord']} · "
         "Sidereal Moon, Lahiri Ayanamsa"
     )
     if current_dasha:
-        dasha_cols = st.columns(3)
-        dasha_cols[0].metric("Current Mahadasha", current_dasha["mahadasha"])
-        dasha_cols[1].metric("Current Antardasha", current_dasha["antardasha"])
-        dasha_cols[2].metric("Current Pratyantardasha", current_dasha["pratyantardasha"])
+        dasha_cols = st.columns(2)
+        dasha_cols[0].metric("Mahadasha", current_dasha["mahadasha"])
+        dasha_cols[1].metric("Antardasha", current_dasha["antardasha"])
     else:
         st.warning("Could not identify the running Vimshottari period for today.")
-
-    st.caption(
-        f"Complete cycle: {full_vimshottari['cycle_start']:%d %b %Y} to "
-        f"{full_vimshottari['cycle_end']:%d %b %Y} · "
-        f"{full_vimshottari['cycle_years']:.0f} Vimshottari years. "
-        "Select a row to open the next level; only one Dasha table is shown at a time."
-    )
-
-    if "vim_sequence_level" not in st.session_state:
-        st.session_state["vim_sequence_level"] = "md"
-    selected_md = st.session_state.get("vim_sequence_selected_md")
-    selected_ad = st.session_state.get("vim_sequence_selected_ad")
-
-    if st.session_state["vim_sequence_level"] == "md":
-        st.markdown("#### Mahadasha sequence")
-        md_rows = []
-        for rank, period in enumerate(full_vimshottari["mahadashas"], start=1):
-            status = []
-            if period["active_at_birth"]:
-                status.append("Running at birth")
-            if period["active_now"]:
-                status.append("Current")
-            md_rows.append({
-                "No.": rank,
-                "Mahadasha": period["lord"],
-                "Start": period["start"].strftime("%d %b %Y %H:%M"),
-                "End": period["end"].strftime("%d %b %Y %H:%M"),
-                "Duration (years)": period["years"],
-                "Status": " · ".join(status) if status else "",
-            })
-
-        md_event = st.dataframe(
-            md_rows,
-            use_container_width=True,
-            hide_index=True,
-            on_select="rerun",
-            selection_mode="single-row",
-            key="vim_sequence_md_table",
-        )
-        if md_event.selection.rows:
-            selected_index = md_event.selection.rows[0]
-            if 0 <= selected_index < len(full_vimshottari["mahadashas"]):
-                st.session_state["vim_sequence_selected_md"] = (
-                    full_vimshottari["mahadashas"][selected_index]["lord"]
-                )
-                st.session_state.pop("vim_sequence_selected_ad", None)
-                st.session_state.pop("vim_sequence_ad_table", None)
-                st.session_state.pop("vim_sequence_pd_table", None)
-                st.session_state["vim_sequence_level"] = "ad"
-                st.rerun()
-
-    elif st.session_state["vim_sequence_level"] == "ad":
-        if st.button("← Back to Mahadasha list", key="vim_sequence_back_md"):
-            st.session_state["vim_sequence_level"] = "md"
-            st.session_state.pop("vim_sequence_selected_md", None)
-            st.session_state.pop("vim_sequence_selected_ad", None)
-            st.session_state.pop("vim_sequence_md_table", None)
-            st.session_state.pop("vim_sequence_ad_table", None)
-            st.session_state.pop("vim_sequence_pd_table", None)
-            st.rerun()
-
-        st.markdown(f"#### {selected_md} Mahadasha — Antardasha sequence")
-        selected_md_period = next(
-            (item for item in full_vimshottari["mahadashas"] if item["lord"] == selected_md),
-            None,
-        )
-        selected_antardashas = [
-            item for item in full_vimshottari["antardashas"]
-            if item["mahadasha"] == selected_md
-        ]
-        if not selected_md_period or not selected_antardashas:
-            st.warning("Select a Mahadasha from the sequence table.")
-        else:
-            ad_rows = []
-            for rank, period in enumerate(selected_antardashas, start=1):
-                status = []
-                if period["active_at_birth"]:
-                    status.append("At birth")
-                if period["active_now"]:
-                    status.append("Current")
-                ad_rows.append({
-                    "No.": rank,
-                    "Mahadasha": period["mahadasha"],
-                    "Antardasha": period["lord"],
-                    "Start": period["start"].strftime("%d %b %Y %H:%M"),
-                    "End": period["end"].strftime("%d %b %Y %H:%M"),
-                    "Status": " · ".join(status) if status else "",
-                })
-            ad_event = st.dataframe(
-                ad_rows,
-                use_container_width=True,
-                hide_index=True,
-                on_select="rerun",
-                selection_mode="single-row",
-                key="vim_sequence_ad_table",
-            )
-            if ad_event.selection.rows:
-                selected_index = ad_event.selection.rows[0]
-                if 0 <= selected_index < len(selected_antardashas):
-                    st.session_state["vim_sequence_selected_ad"] = (
-                        selected_antardashas[selected_index]["lord"]
-                    )
-                    st.session_state.pop("vim_sequence_pd_table", None)
-                    st.session_state["vim_sequence_level"] = "pd"
-                    st.rerun()
-
-    elif st.session_state["vim_sequence_level"] == "pd":
-        back_col, home_col = st.columns(2)
-        with back_col:
-            if st.button("← Back to Antardasha list", key="vim_sequence_back_ad"):
-                st.session_state["vim_sequence_level"] = "ad"
-                st.session_state.pop("vim_sequence_ad_table", None)
-                st.session_state.pop("vim_sequence_pd_table", None)
-                st.rerun()
-        with home_col:
-            if st.button("↶ Mahadasha list", key="vim_sequence_back_home"):
-                st.session_state["vim_sequence_level"] = "md"
-                st.session_state.pop("vim_sequence_selected_md", None)
-                st.session_state.pop("vim_sequence_selected_ad", None)
-                st.session_state.pop("vim_sequence_md_table", None)
-                st.session_state.pop("vim_sequence_ad_table", None)
-                st.session_state.pop("vim_sequence_pd_table", None)
-                st.rerun()
-
-        st.markdown(f"#### {selected_md} Mahadasha / {selected_ad} Antardasha")
-        selected_pratyantardashas = [
-            item for item in full_vimshottari["pratyantardashas"]
-            if item["mahadasha"] == selected_md and item["antardasha"] == selected_ad
-        ]
-        if not selected_pratyantardashas:
-            st.warning("Select an Antardasha from its Mahadasha table.")
-        else:
-            pd_rows = []
-            for rank, period in enumerate(selected_pratyantardashas, start=1):
-                status = []
-                if period["active_at_birth"]:
-                    status.append("At birth")
-                if period["active_now"]:
-                    status.append("Current")
-                pd_rows.append({
-                    "No.": rank,
-                    "Mahadasha": period["mahadasha"],
-                    "Antardasha": period["antardasha"],
-                    "Pratyantardasha": period["lord"],
-                    "Start": period["start"].strftime("%d %b %Y %H:%M"),
-                    "End": period["end"].strftime("%d %b %Y %H:%M"),
-                    "Status": " · ".join(status) if status else "",
-                })
-            st.dataframe(
-                pd_rows,
-                use_container_width=True,
-                hide_index=True,
-                key="vim_sequence_pd_table",
-            )
-
     with st.expander("Vimshottari calculation method"):
         st.markdown(
-            "The complete 120-year sequence begins at the actual start of the Mahadasha "
-            "indicated by the natal Moon's Nakshatra. The first Mahadasha began before birth "
-            "when applicable; only its remaining balance runs after birth. Each Mahadasha "
-            "contains nine Antardashas, and each Antardasha contains nine Pratyantardashas, "
-            "calculated proportionally from the standard Vimshottari year allocations. "
-            "AstroDecoder uses a 365.25-day year for date arithmetic."
+            "The birth Mahadasha is selected from the lord of the natal Moon's "
+            "Nakshatra. The unexpired portion at birth is calculated from the "
+            "Moon's progress through that Nakshatra. Antardasha lengths are "
+            "proportional to the standard 120-year Vimshottari sequence. "
+            "Pratyantardasha is not calculated or used. AstroDecoder uses a 365.25-day year for date "
+            "arithmetic."
         )
 
     st.divider()
     st.subheader("Marriage timing analysis")
     st.caption(
-        "Evaluate Saturn/Jupiter transits and Vimshottari Dasha separately, or select both for independent results and AI synthesis. "
-        "Transit targets are the D1 1st/7th houses and their lords; female charts also add natal Venus, Jupiter and Mars. "
-        "Dasha scoring includes D1 7th-house links, D9 1st/7th-house links and +1 bonuses for Venus, Jupiter, Rahu and Moon at each active MD/AD/PD level."
+        "Choose whether to evaluate Saturn/Jupiter transits, Vimshottari Dasha activation, or both. "
+        "Transit targets are the D1 1st/7th houses and their lords; Venus is only a Dasha Karaka bonus. "
+        "Dasha scoring includes D1 7th-house links, D9 1st/7th-house links and the Venus Karaka bonus."
     )
     method_col1, method_col2 = st.columns(2)
     with method_col1:
         use_transits = st.checkbox(
             "Use Saturn/Jupiter transit scoring", value=True,
             key="marriage_use_transits",
-            help="Saturn/Jupiter over a target sign = +2; aspect = +1. All charts use D1 1st/7th houses and their lords; female charts also include natal Venus, Jupiter and Mars.",
+            help="Scores Saturn and Jupiter over/aspecting the D1 1st house, 7th house, 1st lord and 7th lord. Venus is not a transit target.",
         )
     with method_col2:
         use_dasha = st.checkbox(
             "Use Vimshottari Dasha scoring", value=True,
             key="marriage_use_dasha",
-            help="Scores Mahadasha, Antardasha and Pratyantardasha lords using D1 7th-house links, D9 1st/7th-house links and Venus/Rahu/Moon Karaka bonuses.",
+            help="Scores only Mahadasha and Antardasha lords using D1 7th-house links, D9 1st/7th-house links and Venus Karaka bonus; only MD and AD are considered.",
         )
     analysis_mode = "both" if use_transits and use_dasha else "transit" if use_transits else "dasha" if use_dasha else "none"
 
@@ -2952,13 +2306,27 @@ if result:
     with transit_col2:
         if use_transits:
             transit_minimum = st.slider(
-                "Minimum transit points per window", min_value=1, max_value=28, value=3,
-                help="Each Saturn/Jupiter-to-target hit is counted once per unchanged transit configuration: +2 for occupation, +1 for aspect. Maximum possible score is 28 for female charts.",
-                key="marriage_transit_minimum_v2",
+                "Minimum transit score", min_value=1, max_value=20, value=3,
+                help="Only periods reaching this many D1 Saturn/Jupiter transit points are included.",
+                key="marriage_transit_minimum",
             )
         else:
             transit_minimum = 1
             st.caption("Transit score filter is not used in Dasha-only mode.")
+
+    gap_col, gap_note_col = st.columns([1, 2])
+    with gap_col:
+        max_bridge_gap_days = st.slider(
+            "Maximum gap to examine for a shared window (days)",
+            min_value=0, max_value=365, value=120, step=15,
+            key="marriage_grok_bridge_gap_days",
+            help="Grok can group separated active periods into a broader umbrella window only when their astrological signatures meaningfully repeat. The inactive gap remains visible.",
+        )
+    with gap_note_col:
+        st.caption(
+            "Grok compares repeated Dasha lords, D1/D9 links and Saturn/Jupiter activations. "
+            "It will not automatically treat inactive dates as continuously activated."
+        )
 
     if isinstance(selected_range, (tuple, list)) and len(selected_range) == 2:
         transit_start, transit_end = selected_range
@@ -2982,26 +2350,10 @@ if result:
                 first_lord = SIGN_LORDS[RASHIS[first_sign]]
                 seventh_lord = SIGN_LORDS[RASHIS[seventh_sign]]
 
-                # Calculate the selected methods independently; neither consumes the other's scores.
-                dasha_timeline = None
-                scored_dasha_periods = []
-                if use_dasha:
-                    dasha_timeline = calculate_vimshottari_timeline(
-                        result["positions"]["Moon"]["longitude"],
-                        result["birth_local"], transit_start, transit_end,
-                    )
-                    scored_dasha_periods = score_vimshottari_periods(
-                        dasha_timeline,
-                        result["positions"], result["ascendant"],
-                        result["d9_positions"], result["d9_ascendant"],
-                    )
-
-                # STAGE 2: calculate Saturn/Jupiter transit windows after Dasha scoring.
                 if use_transits:
                     transit_result = calculate_marriage_transit_windows(
                         result["positions"], result["ascendant"], transit_start,
                         minimum_score=transit_minimum, end_date=transit_end,
-                        gender=result.get("gender", "Not specified"),
                     )
                     transit_windows = transit_result["windows"]
                 else:
@@ -3013,13 +2365,46 @@ if result:
                         "seventh_lord": seventh_lord, "targets": [],
                     }
 
-                # Keep both methods independent: no date intersection or cross-method ranking.
-                # Each helper already returns its own method-specific ranking.
+                dasha_timeline = None
+                if use_dasha:
+                    dasha_timeline = calculate_vimshottari_timeline(
+                        result["positions"]["Moon"]["longitude"],
+                        result["birth_local"], transit_start, transit_end,
+                    )
+                    if use_transits:
+                        base_windows = transit_windows
+                    else:
+                        # A single neutral window lets the Dasha engine evaluate every
+                        # MD/AD interval across the full selected range.
+                        base_windows = [{
+                            "start_date": transit_start, "end_date": transit_end,
+                            "score": 0, "activations": [], "transit_signs": {},
+                        }]
+                    correlated_windows = correlate_transit_windows_with_dasha(
+                        base_windows, dasha_timeline,
+                        result["positions"], result["ascendant"],
+                        result["d9_positions"], result["d9_ascendant"],
+                    )
+                else:
+                    # Transit-only results are displayed without artificial Dasha splits.
+                    correlated_windows = []
+                    for window in transit_windows:
+                        start_dt = datetime.combine(window["start_date"], time.min)
+                        end_dt = datetime.combine(window["end_date"] + timedelta(days=1), time.min) - timedelta(microseconds=1)
+                        correlated_windows.append({
+                            "start_datetime": start_dt, "end_datetime": end_dt,
+                            "start_date": window["start_date"], "end_date": window["end_date"],
+                            "mahadasha": "—", "antardasha": "—",
+                            "transit_score": int(window["score"]), "d1_dasha_score": 0,
+                            "d9_score": 0, "venus_bonus": 0, "total_score": int(window["score"]),
+                            "transit_signs": window.get("transit_signs", {}),
+                            "activations": window.get("activations", []), "dasha_level_scores": [],
+                        })
+                    correlated_windows.sort(key=lambda item: (-item["total_score"], item["start_datetime"]))
 
                 transit_result["windows"] = transit_windows
                 transit_result["dasha_timeline"] = dasha_timeline
-                transit_result["scored_dasha_periods"] = scored_dasha_periods
-                st.session_state.pop("marriage_ai_window_result", None)
+                transit_result["correlated_windows"] = correlated_windows
                 transit_result["analysis_mode"] = analysis_mode
                 transit_result["chart_signature"] = chart_signature
                 st.session_state["marriage_transit_result"] = transit_result
@@ -3034,13 +2419,12 @@ if result:
             f"{transit_result['end_date'].strftime('%d %b %Y')} · "
             f"1st lord: {transit_result['first_lord']} · "
             f"7th lord: {transit_result['seventh_lord']} · "
-            f"D1 Ascendant: {result['ascendant']['sign']} · "
-            f"Gender: {result.get('gender', 'Not specified')}"
+            f"D1 Ascendant: {result['ascendant']['sign']}"
         )
+        transit_windows = transit_result["windows"]
+        correlated_windows = transit_result.get("correlated_windows", [])
         dasha_timeline = transit_result.get("dasha_timeline")
         active_mode = transit_result.get("analysis_mode", "both")
-        dasha_periods = transit_result.get("scored_dasha_periods", [])
-        transit_windows = transit_result.get("windows", [])
         if dasha_timeline:
             start_dasha = get_vimshottari_at(
                 dasha_timeline, datetime.combine(transit_result["start_date"], time(12, 0))
@@ -3048,195 +2432,122 @@ if result:
             if start_dasha:
                 st.caption(
                     "Vimshottari at forecast start: "
-                    f"{start_dasha['mahadasha']} / {start_dasha['antardasha']} / {start_dasha['pratyantardasha']}"
+                    f"{start_dasha['mahadasha']} / {start_dasha['antardasha']}"
                 )
-
-        if active_mode in ("dasha", "both"):
-            st.markdown("#### Vimshottari Dasha analysis")
-            st.caption(
-                f"Marriage permission requires MD and AD to each score at least "
-                f"{DASHA_MARRIAGE_PERMISSION_MIN_SCORE} points. PD is checked last and "
-                "cannot override a failed MD or AD. Eligible periods are ranked MD > AD > PD. "
-                "Transit scores are not used here."
-            )
-            if not dasha_periods:
+        if not correlated_windows:
+            if active_mode == "transit":
+                st.info("No periods reached the selected minimum transit score. Lower the minimum score or extend the date range.")
+            elif active_mode == "dasha":
                 st.info("No Vimshottari intervals were found in the selected date range.")
             else:
-                best_dasha = next(
-                    (period for period in dasha_periods if period.get("marriage_allowed")),
-                    None,
-                )
-                if best_dasha:
-                    dasha_cols = st.columns(2)
-                    dasha_cols[0].metric(
-                        "Top Dasha priority (MD / AD / PD)",
-                        f"{best_dasha['mahadasha_priority_score']} / "
-                        f"{best_dasha['antardasha_priority_score']} / "
-                        f"{best_dasha['pratyantardasha_priority_score']}",
-                    )
-                    dasha_cols[1].metric(
-                        "Top eligible Dasha period",
-                        f"{best_dasha['start_date']:%d %b %Y} – {best_dasha['end_date']:%d %b %Y}",
-                    )
-                else:
-                    st.info(
-                        "No Dasha period passed the marriage-permission gates: both MD and AD "
-                        f"must score at least {DASHA_MARRIAGE_PERMISSION_MIN_SCORE}. "
-                        "A strong Pratyantardasha cannot override either failure."
-                    )
-                dasha_rows = []
-                for rank, period in enumerate(dasha_periods[:40], start=1):
-                    active_text = " | ".join(
-                        f"{item['level']} {item['lord']}: D1 {item['d1_score']}, D9 {item['d9_score']} "
-                        f"(Nakshatra {item['natal_nakshatra']} Pada {item['natal_nakshatra_pada']}, lord {item['natal_nakshatra_lord']})"
-                        for item in period["dasha_level_scores"]
-                    )
-                    nak_links = "; ".join(
-                        f"{item['nakshatra_lord']} from {', '.join(item['sources'])} "
-                        f"(D1 {item['d1_score']}, D9 {item['d9_score']}; "
-                        f"{'already active' if item['active_as'] else 'scored separately'})"
-                        for item in period["nakshatra_lord_results"]
-                    )
-                    dasha_rows.append({
-                        "Dasha rank": rank,
-                        "From": period["start_datetime"].strftime("%d %b %Y"),
-                        "To": period["end_datetime"].strftime("%d %b %Y"),
-                        "Mahadasha": period["mahadasha"],
-                        "Antardasha": period["antardasha"],
-                        "Pratyantardasha": period["pratyantardasha"],
-                        "D1 active": period["d1_dasha_score"],
-                        "D9 active": period["d9_score"],
-                        "D1 Nakshatra": period["d1_nakshatra_score"],
-                        "D9 Nakshatra": period["d9_nakshatra_score"],
-                        "Venus": period["venus_bonus"],
-                        "Jupiter": period["jupiter_bonus"],
-                        "Rahu": period["rahu_bonus"],
-                        "Moon": period["moon_bonus"],
-                        "Mahadasha priority": period["mahadasha_priority_score"],
-                        "Antardasha priority": period["antardasha_priority_score"],
-                        "Pratyantardasha priority": period["pratyantardasha_priority_score"],
-                        "MD permits marriage": period["mahadasha_allows_marriage"],
-                        "AD permits marriage": period["antardasha_allows_marriage"],
-                        "PD support points": period["pratyantardasha_support_score"],
-                        "Marriage gate": period["marriage_gate_status"],
-                        "Dasha total (reference)": period["dasha_activation_score"],
-                        "Active lords": active_text,
-                        "Nakshatra-lord links": nak_links,
-                    })
-                st.dataframe(dasha_rows, use_container_width=True, hide_index=True)
-                if len(dasha_periods) > 40:
-                    st.caption(f"Showing 40 of {len(dasha_periods)} independently ranked Dasha periods.")
-
-        if active_mode in ("transit", "both"):
-            st.markdown("#### Saturn/Jupiter transit analysis")
-            st.caption("Each active Saturn/Jupiter-to-target relationship is counted once per unchanged transit configuration (+2 occupation, +1 aspect); points are not multiplied by the number of days. Ranked by total points, then earlier start date. Duration is not a separate score or ranking factor. Dasha scores are not used here.")
-            if not transit_windows:
-                st.info("No transit windows reached the selected minimum score. Lower the minimum score or extend the date range.")
-            else:
-                best_transit = transit_windows[0]
-                transit_cols = st.columns(2)
-                transit_cols[0].metric("Top transit total points", str(best_transit["score"]))
-                transit_cols[1].metric(
-                    "Top transit window",
-                    f"{best_transit['start_date']:%d %b %Y} – {best_transit['end_date']:%d %b %Y}",
-                )
-                transit_rows = []
-                for rank, window in enumerate(transit_windows[:40], start=1):
-                    activation_text = "; ".join(
-                        f"{activation['planet']} {activation['method']} {activation['target']} "
-                        f"(+{activation['points']})"
-                        for activation in window["activations"]
-                    )
-                    transit_rows.append({
-                        "Transit rank": rank,
-                        "From": window["start_date"].strftime("%d %b %Y"),
-                        "To": window["end_date"].strftime("%d %b %Y"),
-                        "Transit total points": window["score"],
-                        "Saturn sign": window.get("transit_signs", {}).get("Saturn", "—"),
-                        "Jupiter sign": window.get("transit_signs", {}).get("Jupiter", "—"),
-                        "Retrograde at start": window.get("retrograde_at_start", {}),
-                        "Activations": activation_text,
-                    })
-                st.dataframe(transit_rows, use_container_width=True, hide_index=True)
-                if len(transit_windows) > 40:
-                    st.caption(f"Showing 40 of {len(transit_windows)} independently ranked transit windows.")
-
-        ai_analysis_signature = json.dumps({
-            "chart": chart_signature,
-            "start": transit_result["start_date"].isoformat(),
-            "end": transit_result["end_date"].isoformat(),
-            "mode": active_mode,
-        }, sort_keys=True)
-
-        if active_mode == "both":
-            st.markdown("#### Final marriage date windows")
-            st.caption("Groq analyses the two methods separately and displays only the final date ranges.")
-            if st.button(
-                "Ask Groq AI to analyse both methods and predict",
-                type="primary",
-                use_container_width=True,
-                key="ask_groq_marriage_window",
-                disabled=not (dasha_periods or transit_windows),
-            ):
-                groq_key = get_ai_api_key("GROQ_API_KEY")
-                if not groq_key:
-                    st.error("Add GROQ_API_KEY in Streamlit Cloud Secrets to use this AI synthesis.")
-                else:
-                    try:
-                        prompt = build_ai_marriage_window_prompt(
-                            result, dasha_periods, transit_windows,
-                            transit_result["start_date"], transit_result["end_date"],
-                        )
-                        with st.spinner("Groq is analysing the independent Dasha and transit datasets..."):
-                            ai_text = _call_openai_compatible_ai("Groq", groq_key, prompt)
-                        st.session_state["marriage_ai_window_result"] = {
-                            "signature": ai_analysis_signature,
-                            "text": ai_text,
-                        }
-                    except RuntimeError as exc:
-                        st.error(f"Groq marriage-window synthesis failed: {exc}")
-
-            ai_result = st.session_state.get("marriage_ai_window_result")
-            if ai_result and ai_result.get("signature") == ai_analysis_signature:
-                st.markdown(ai_result["text"])
+                st.info("No transit windows reached the selected minimum score, so no combined periods were found. Lower the minimum score or extend the date range.")
         else:
-            st.caption("AI synthesis of both methods is available when both Dasha and transit analysis are selected.")
+            best = correlated_windows[0]
+            metric_cols = st.columns(5)
+            metric_cols[0].metric("Best score", str(best["total_score"]))
+            metric_cols[1].metric("Transit points", str(best["transit_score"]) if active_mode in ("transit", "both") else "Not used")
+            metric_cols[2].metric("D1 Dasha points", str(best["d1_dasha_score"]) if active_mode in ("dasha", "both") else "Not used")
+            metric_cols[3].metric("D9 Dasha points", str(best["d9_score"]) if active_mode in ("dasha", "both") else "Not used")
+            metric_cols[4].metric("Venus Dasha bonus", str(best["venus_bonus"]) if active_mode in ("dasha", "both") else "Not used")
 
-        with st.expander("How the selected marriage-timing score is calculated"):
-            st.markdown("""**1. D1 Saturn/Jupiter transit score**
-- +2 when Saturn or Jupiter transits over the target's natal Rashi.
+            display_rows = []
+            for rank, window in enumerate(correlated_windows[:40], start=1):
+                activation_text = "; ".join(
+                    f"{activation['planet']} {activation['method']} "
+                    f"{activation['target']} (+{activation['points']})"
+                    for activation in window["activations"]
+                )
+                d1_text = " | ".join(
+                    f"{item['level']} {item['lord']}: {item['d1_score']} pts "
+                    f"({'; '.join(item['d1_details'])})"
+                    for item in window["dasha_level_scores"]
+                )
+                d9_text = " | ".join(
+                    f"{item['level']} {item['lord']}: {item['d9_score']} pts "
+                    f"({'; '.join(item['d9_details'])})"
+                    + (f"; Venus +{item['venus_bonus']}" if item["venus_bonus"] else "")
+                    for item in window["dasha_level_scores"]
+                )
+                display_rows.append({
+                    "Rank": rank,
+                    "From": window["start_datetime"].strftime("%d %b %Y %H:%M"),
+                    "To": window["end_datetime"].strftime("%d %b %Y %H:%M"),
+                    "Mahadasha": window["mahadasha"],
+                    "Antardasha": window["antardasha"],
+                    "Transit": window["transit_score"],
+                    "D1 Dasha": window["d1_dasha_score"],
+                    "D9 Dasha": window["d9_score"],
+                    "Venus": window["venus_bonus"],
+                    "Combined": window["total_score"],
+                    "D1 Dasha breakdown": d1_text,
+                    "D9 Dasha breakdown": d9_text,
+                    "Transit activations": activation_text,
+                })
+            st.dataframe(display_rows, use_container_width=True, hide_index=True)
+            if len(correlated_windows) > 40:
+                st.caption(
+                    f"Showing the 40 highest combined-score periods out of {len(correlated_windows)} matching periods."
+                )
+
+            grok_analysis_signature = json.dumps({
+                "chart": chart_signature,
+                "start": _iso_for_grok(transit_result.get("start_date")),
+                "end": _iso_for_grok(transit_result.get("end_date")),
+                "mode": active_mode,
+                "gap_days": int(max_bridge_gap_days),
+                "candidate_count": len(correlated_windows),
+            }, sort_keys=True)
+            if st.button(
+                "Analyse marriage windows with Grok",
+                type="primary", use_container_width=True,
+                key="analyse_marriage_windows_with_grok",
+            ):
+                try:
+                    with st.spinner("Grok is comparing D1/D9 factors, Dasha periods and recurring signals across gaps..."):
+                        marriage_grok_text = call_grok_marriage_analysis(
+                            result, transit_result, max_bridge_gap_days=max_bridge_gap_days
+                        )
+                    st.session_state["marriage_grok_analysis"] = {
+                        "signature": grok_analysis_signature,
+                        "text": marriage_grok_text,
+                        "provider": "xAI Grok 4.7",
+                    }
+                    st.session_state.pop("marriage_grok_analysis_error", None)
+                except RuntimeError as exc:
+                    st.session_state["marriage_grok_analysis_error"] = str(exc)
+                    st.session_state.pop("marriage_grok_analysis", None)
+
+            if st.session_state.get("marriage_grok_analysis_error"):
+                st.error(st.session_state.pop("marriage_grok_analysis_error"))
+            saved_grok_analysis = st.session_state.get("marriage_grok_analysis")
+            if saved_grok_analysis and saved_grok_analysis.get("signature") == grok_analysis_signature:
+                st.markdown("#### Grok marriage-window synthesis")
+                st.caption(f"Analysis model: {saved_grok_analysis.get('provider', 'xAI Grok')}")
+                st.markdown(saved_grok_analysis["text"])
+
+            with st.expander("How the selected marriage-timing score is calculated"):
+                st.markdown("""**1. D1 Saturn/Jupiter transit score**
+- +2 when Saturn or Jupiter occupies the same Rashi as a D1 target.
 - +1 when it aspects the target Rashi by Parashari Graha Drishti.
-- Targets for all charts: D1 1st house, 7th house, 1st lord and 7th lord.
-- Female charts additionally include natal Venus, Jupiter and Mars as targets.
+- Targets: D1 1st house, 7th house, 1st lord and 7th lord. Venus is excluded from transit scoring.
 
-**2. D1 7th-house score for each running Dasha lord (MD, AD and PD separately)**
+**2. D1 7th-house score for each running Dasha lord (MD and AD separately)**
 - +2 for occupying the D1 7th-house Rashi.
 - +2 for owning the D1 7th house.
 - +2 for conjunction (same Rashi) with the D1 7th lord.
 - +1 for aspecting the D1 7th-house Rashi or the Rashi occupied by its lord.
 
-**3. D9 score for each running Dasha lord (MD, AD and PD separately)**
+**3. D9 score for each running Dasha lord (MD and AD separately)**
 - +2 for occupying D9 1st or 7th house.
 - +2 for owning D9 1st or 7th house.
 - +2 for conjunction (same D9 Rashi) with D9 1st lord or 7th lord.
 - +1 for aspecting the D9 1st/7th house or the sign occupied by either lord.
 
-**4. Dasha-lord bonuses**
-- Venus: +1 when Venus is the Mahadasha, Antardasha or Pratyantardasha lord.
-- Jupiter: +1 when Jupiter is the Mahadasha, Antardasha or Pratyantardasha lord.
-- Rahu: +1 when Rahu is the Mahadasha, Antardasha or Pratyantardasha lord.
-- Moon: +1 when Moon is the Mahadasha, Antardasha or Pratyantardasha lord.
-- Each matching level is counted separately. For example, Jupiter as MD and PD lord contributes +2.
+**4. Venus Dasha bonus**
+- +2 when Venus is the Mahadasha lord.
+- +2 when Venus is the Antardasha lord. If Venus is both MD and AD lord, the bonus is +4.
 
-**5. Natal Nakshatra-lord activation for each running MD, AD and PD lord**
-- AstroDecoder identifies the natal D1 Nakshatra and its Vimshottari lord for each active Dasha planet.
-- The Nakshatra lord receives the same D1 7th-house and D9 1st/7th-house activation scoring as a running Dasha lord.
-- If that Nakshatra lord is already the active MD, AD or PD lord, it is not double-counted; its existing active-Dasha score is shown instead.
-- Repeated references to the same Nakshatra lord within one period are grouped and scored once; that score is assigned to the highest-priority source level (MD before AD before PD).
-
-**Dasha permission hierarchy:** the Mahadasha lord must first score at least 2 points. The Antardasha lord must independently reach the same threshold. If either fails, the period is blocked; a high Pratyantardasha score cannot create a marriage result. Only after both MD and AD pass is the Pratyantardasha used to refine timing. Among eligible periods, scores are ranked MD first, then AD, then PD; start date breaks a complete tie. Aggregate total is reference only.
-
-**The two methods are scored and ranked independently.** For each unchanged Saturn/Jupiter transit configuration, each planet-to-target relationship is counted once: +2 for occupation and +1 for aspect. The score is not multiplied by the number of days in the window. All charts use the D1 1st/7th houses and their lords; female charts additionally use natal Venus, Jupiter and Mars. Windows are ranked only by total points descending; earlier start date breaks equal-point ties. Dasha ranking uses D1/D9 links for active MD/AD/PD lords, natal Nakshatra-lord links and Venus/Jupiter/Rahu/Moon Dasha bonuses, prioritised MD > AD > PD. When both methods are selected, Groq reviews the two separate datasets, compares their timing qualitatively, and provides independent findings plus an overall synthesis. No cross-method score or tie-breaker is used.
+**Combined score in Both mode = D1 transit points + D1 7th-house Dasha points + D9 points for MD/AD + Venus Dasha bonus.** Each matching Dasha interval is split at Antardasha boundaries only. Pratyantardasha is not calculated or considered. In Transit-only mode, only transit points are used. In Dasha-only mode, only D1/D9 Dasha points and Venus bonus are used.
 """)
         st.warning(
             "This is a rule-based astrological screening score, not a statistical probability or a guarantee "
@@ -3294,8 +2605,7 @@ if result:
         result["latitude"], result["longitude"], result["timezone_name"],
         result["ascendant"], result["d9_ascendant"],
         d1_chart_png, d9_chart_png,
-        result["positions"], result["d9_positions"],
-        gender=result.get("gender", "Not specified"),
+        result["positions"], result["d9_positions"]
     )
     st.download_button(
         "Download D1 + D9 PDF report", data=pdf,
@@ -3313,7 +2623,6 @@ if result:
         "latitude": float(result["latitude"]),
         "longitude": float(result["longitude"]),
         "timezone_name": result["timezone_name"],
-        "gender": result.get("gender", "Not specified"),
     }
     _saved_birth_component(
         mode="save", current_profile=birth_profile,
