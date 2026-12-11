@@ -1714,141 +1714,125 @@ def correlate_transit_windows_with_dasha(transit_windows, scored_dasha_periods):
     return correlated
 
 
-def build_ai_marriage_window_prompt(chart, ranked_periods, start_date, end_date):
-    """Build a compact prompt that preserves every ranked overlap within Groq's TPM budget."""
+def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start_date, end_date):
+    """Build a compact prompt with separate Dasha and transit datasets."""
     planet_codes = {
         "Sun": "Su", "Moon": "Mo", "Mars": "Ma", "Mercury": "Me",
         "Jupiter": "Ju", "Venus": "Ve", "Saturn": "Sa",
         "Rahu": "Ra", "Rahu (Mean)": "Ra", "Ketu": "Ke",
     }
-    level_codes = {"Mahadasha": "M", "Antardasha": "A", "Pratyantardasha": "P"}
-    target_codes = {"1st house": "H1", "7th house": "H7"}
 
     def pcode(name):
         return planet_codes.get(str(name), str(name)[:2])
 
-    def dasha_key(item):
-        return (
-            item.get("mahadasha", "—"),
-            item.get("antardasha", "—"),
-            item.get("pratyantardasha", "—"),
+    dasha_lines = []
+    for rank, item in enumerate(dasha_periods, start=1):
+        active = []
+        for level in item.get("dasha_level_scores", []):
+            nak_name = str(level.get("natal_nakshatra") or "?")
+            try:
+                nak_code = f"N{NAKSHATRAS.index(nak_name) + 1:02d}"
+            except (ValueError, NameError):
+                nak_code = nak_name[:3]
+            active.append(
+                f"{str(level.get('level', '?'))[:1]}{pcode(level.get('lord'))}"
+                f"@{nak_code}.{level.get('natal_nakshatra_pada') or 0}>{pcode(level.get('natal_nakshatra_lord'))}"
+                f"({level.get('d1_score', 0)},{level.get('d9_score', 0)})"
+            )
+
+        nak_lords = []
+        for nk in item.get("nakshatra_lord_results", []):
+            marker = "*" if nk.get("active_as") else ""
+            nak_lords.append(
+                f"{pcode(nk.get('nakshatra_lord'))}{marker}"
+                f"({nk.get('d1_score', 0)},{nk.get('d9_score', 0)})"
+            )
+
+        score_tuple = (
+            item.get("dasha_activation_score", 0),
+            item.get("d1_dasha_score", 0),
+            item.get("d9_score", 0),
+            item.get("d1_nakshatra_score", 0),
+            item.get("d9_nakshatra_score", 0),
+            item.get("venus_bonus", 0),
+            item.get("rahu_bonus", 0),
+            item.get("moon_bonus", 0),
+        )
+        dasha_lines.append(
+            f"D{rank}|{item['start_date']:%Y%m%d}-{item['end_date']:%Y%m%d}|"
+            f"{pcode(item.get('mahadasha'))}/{pcode(item.get('antardasha'))}/{pcode(item.get('pratyantardasha'))}|"
+            f"{','.join(map(str, score_tuple))}|L:{';'.join(active)}|NK:{';'.join(nak_lords)}"
         )
 
-    # Store each distinct MD/AD/PD scoring profile once. Keep every overlap row.
-    dasha_ids = {}
-    dasha_lines = []
-    result_lines = []
-
-    for rank, item in enumerate(ranked_periods, start=1):
-        key = dasha_key(item)
-        if key not in dasha_ids:
-            dasha_id = len(dasha_ids) + 1
-            dasha_ids[key] = dasha_id
-
-            active_codes = []
-            for level in item.get("dasha_level_scores", []):
-                level_code = level_codes.get(level.get("level"), str(level.get("level", "?"))[:1])
-                lord = pcode(level.get("lord"))
-                nak = str(level.get("natal_nakshatra") or "?")
-                try:
-                    nak_code = f"N{NAKSHATRAS.index(nak) + 1:02d}"
-                except (ValueError, NameError):
-                    nak_code = nak[:3]
-                pada = level.get("natal_nakshatra_pada") or 0
-                nak_lord = pcode(level.get("natal_nakshatra_lord"))
-                active_codes.append(
-                    f"{level_code}{lord}@{nak_code}.{pada}>{nak_lord}"
-                    f"({level.get('d1_score', 0)},{level.get('d9_score', 0)})"
-                )
-
-            nak_lord_codes = []
-            for nk in item.get("nakshatra_lord_results", []):
-                active_marker = "*" if nk.get("active_as") else ""
-                nak_lord_codes.append(
-                    f"{pcode(nk.get('nakshatra_lord'))}{active_marker}"
-                    f"({nk.get('d1_score', 0)},{nk.get('d9_score', 0)})"
-                )
-
-            scores = (
-                item.get("dasha_activation_score", 0),
-                item.get("d1_dasha_score", 0),
-                item.get("d9_score", 0),
-                item.get("d1_nakshatra_score", 0),
-                item.get("d9_nakshatra_score", 0),
-                item.get("venus_bonus", 0),
-                item.get("rahu_bonus", 0),
-                item.get("moon_bonus", 0),
-            )
-            dasha_lines.append(
-                f"D{dasha_id}|{pcode(key[0])}/{pcode(key[1])}/{pcode(key[2])}|"
-                f"{','.join(map(str, scores))}|"
-                f"{';'.join(active_codes)}|NK:{';'.join(nak_lord_codes)}"
-            )
-
-        dasha_id = dasha_ids[key]
-        transit_codes = []
+    transit_lines = []
+    for rank, item in enumerate(transit_windows, start=1):
+        hits = []
         for activation in item.get("activations", []):
             target = str(activation.get("target") or "")
-            if target not in target_codes:
-                if target.startswith("1st lord"):
-                    target = "L1"
-                elif target.startswith("7th lord"):
-                    target = "L7"
-                else:
-                    target = target[:3]
+            if target.startswith("1st house"):
+                target_code = "H1"
+            elif target.startswith("7th house"):
+                target_code = "H7"
+            elif target.startswith("1st lord"):
+                target_code = "L1"
+            elif target.startswith("7th lord"):
+                target_code = "L7"
             else:
-                target = target_codes[target]
+                target_code = target[:3]
             transit_planet = "S" if activation.get("planet") == "Saturn" else "J"
             method = "O" if activation.get("method") == "over" else "A"
-            transit_codes.append(f"{transit_planet}{target}{method}")
+            hits.append(f"{transit_planet}{target_code}{method}+{activation.get('points', 0)}")
 
         signs = item.get("transit_signs", {}) or {}
-        saturn_sign = str(signs.get("Saturn", "?"))[:3]
-        jupiter_sign = str(signs.get("Jupiter", "?"))[:3]
-        result_lines.append(
-            f"R{rank},D{dasha_id},{item['start_date']:%Y%m%d}-{item['end_date']:%Y%m%d},"
-            f"T{item.get('transit_score', 0)},S{saturn_sign},J{jupiter_sign},"
-            f"{'.'.join(transit_codes) or '-'}"
+        transit_lines.append(
+            f"T{rank}|{item['start_date']:%Y%m%d}-{item['end_date']:%Y%m%d}|"
+            f"S{item.get('score', 0)}|Sa:{str(signs.get('Saturn', '?'))[:3]}|"
+            f"Ju:{str(signs.get('Jupiter', '?'))[:3]}|{';'.join(hits) or '-'}"
         )
 
     nakshatra_legend = ",".join(
         f"N{i + 1:02d}={name}" for i, name in enumerate(NAKSHATRAS)
     )
-    prompt_parts = [
-        "AstroDecoder Vedic marriage timing. All calculations and scores are supplied; do not recalculate.",
-        "Review EVERY R row below. R rows are ALL matching rows from the combined results table, in exact rank order.",
-        "D rows give each distinct MD/AD/PD scoring profile once; R rows reference that D row and preserve every date overlap.",
-        "Ranking priority is lexicographic: Dasha total first; transit score ONLY breaks equal Dasha scores. Ignore arithmetic combined totals.",
-        "Give highest-ranked rows greatest weight, but inspect every row for continuity and conflicting/supporting evidence.",
-        "D score tuple order: total,D1-active,D9-active,D1-Nak-lords,D9-Nak-lords,Venus,Rahu,Moon.",
-        "Active-lord code: M/A/P means MD/AD/PD; planet codes Su Mo Ma Me Ju Ve Sa Ra Ke.",
-        "Active-lord detail: level+lord@natalNakshatraCode.pada>natalNakshatraLord(D1,D9).",
-        "NK details are distinct natal Nakshatra lords; * means already an active MD/AD/PD lord, not separately counted.",
-        "Transit code: S/J=Saturn/Jupiter; H1/H7=1st/7th house; L1/L7=1st/7th lord; O=occupies (+2); A=aspects (+1).",
-        "Transit sign abbreviations are the first 3 letters of the Rashi name.",
+    prompt = "\n".join([
+        "AstroDecoder Vedic marriage timing analysis. Do not recalculate astronomy or scores.",
+        "You are given TWO INDEPENDENT analyses: a Dasha dataset and a Saturn/Jupiter transit dataset.",
+        "They were scored independently. Do NOT merge their scores, do NOT create a combined ranking,",
+        "and do NOT use either method as a tie-breaker for the other.",
+        "Analyse and rank the Dasha periods ONLY by their Dasha activation score.",
+        "Analyse and rank transit windows ONLY by their own transit score.",
+        "Then compare the date ranges qualitatively: identify agreement, overlap, sequence,",
+        "and disagreement between the two independent methods. Both methods have equal status",
+        "as separate evidence streams; one does not break ties in the other.",
+        "Dasha score tuple order: total,D1-active,D9-active,D1-Nak-lords,D9-Nak-lords,Venus,Rahu,Moon.",
+        "Dasha active detail: M/A/P means MD/AD/PD; planet codes Su Mo Ma Me Ju Ve Sa Ra Ke.",
+        "Active detail format is level+planet@natalNakshatraCode.pada>natalNakshatraLord(D1,D9).",
+        "NK * means that Nakshatra lord is already active as MD/AD/PD and is not separately counted.",
+        "Transit code: S/J=Saturn/Jupiter; H1/H7=1st/7th house; L1/L7=1st/7th lord; O=occupies; A=aspects.",
         "Nakshatra legend: " + nakshatra_legend,
-        f"Range {start_date.isoformat()} to {end_date.isoformat()}; D1 Lagna {chart['ascendant']['sign']}; D9 Lagna {chart['d9_ascendant']['sign']}.",
-        f"Rows supplied: {len(result_lines)}; distinct Dasha profiles: {len(dasha_lines)}.",
-        "TASK: Select ONE approximate continuous 6–12 month marriage-supportive period within the selected range.",
-        "Prioritize the best Dasha evidence first, then use transits as corroboration or tie-breaker. Consider adjacent periods and continuity.",
-        "Explain strongest MD/AD/PD and Nakshatra-lord links, transit corroboration, conflicting evidence and limitations. No guarantees or statistical probabilities.",
-        "Return proposed dates, concise reasoning, and relative astrological support (strong/moderate/limited). If no credible 6–12 month window exists, say so and give the closest supported interval.",
-        "DASHA PROFILES (DID|MD/AD/PD|score tuple|active-lord details|Nakshatra-lord scores):",
+        f"Selected date range: {start_date.isoformat()} to {end_date.isoformat()}.",
+        f"D1 Ascendant: {chart['ascendant']['sign']}; D9 Ascendant: {chart['d9_ascendant']['sign']}.",
+        f"DASHA DATASET: {len(dasha_lines)} periods, already sorted by Dasha score descending, date ascending.",
         "\n".join(dasha_lines),
-        "ALL RANKED OVERLAPS (rank,DID,start-end,transit score,Saturn sign,Jupiter sign,all transit hits):",
-        "\n".join(result_lines),
-    ]
-    prompt = "\n".join(prompt_parts)
+        f"TRANSIT DATASET: {len(transit_lines)} windows, already sorted by transit score descending, date ascending.",
+        "\n".join(transit_lines),
+        "PREDICTION TASK:",
+        "1. State the strongest marriage-supportive period indicated by Dasha alone and explain its MD/AD/PD, D1/D9 and Nakshatra-lord factors.",
+        "2. State the strongest period indicated by transits alone and explain Saturn/Jupiter activations and targets.",
+        "3. Give one overall approximate marriage-favourable window, ideally 6–12 months, based on the independent agreement or meaningful sequence of both methods. Do not force agreement if they conflict.",
+        "4. Explicitly discuss periods where Dasha is strong but transits are weak, and vice versa.",
+        "5. Give exact approximate start/end dates, reasoning and limitations. Do not give statistical probability or guarantee marriage.",
+        "Label the astrological support as strong, moderate or limited, not as certainty.",
+    ])
 
-    # Groq tier reports an 8,000 TPM ceiling. Keep this request conservatively
-    # below it; never silently discard rows to make the prompt fit.
+    # Keep the complete two-stream dataset inside a conservative on-demand TPM budget.
+    # Never silently truncate either method's rows.
     max_prompt_chars = 12000
     if len(prompt) > max_prompt_chars:
         raise RuntimeError(
-            f"The complete ranked dataset contains {len(result_lines)} rows and needs "
-            f"{len(prompt):,} prompt characters, above the safe {max_prompt_chars:,}-character "
-            "request budget for the current Groq tier. No rows were omitted. Narrow the "
-            "marriage analysis date range and run it again so all matching rows fit in one request."
+            f"The separate complete datasets contain {len(dasha_lines)} Dasha periods and "
+            f"{len(transit_lines)} transit windows ({len(prompt):,} prompt characters), above "
+            f"the safe {max_prompt_chars:,}-character budget. No rows were omitted. Narrow "
+            "the selected date range and run the analysis again."
         )
     return prompt
 
@@ -2483,7 +2467,7 @@ if result:
     st.divider()
     st.subheader("Marriage timing analysis")
     st.caption(
-        "Choose whether to evaluate Saturn/Jupiter transits, Vimshottari Dasha activation, or both. "
+        "Evaluate Saturn/Jupiter transits and Vimshottari Dasha separately, or select both for independent results and AI synthesis. "
         "Transit targets are the D1 1st/7th houses and their lords; Venus, Rahu and Moon are Dasha Karaka bonuses only. "
         "Dasha scoring includes D1 7th-house links, D9 1st/7th-house links and Venus/Rahu/Moon bonuses."
     )
@@ -2577,36 +2561,13 @@ if result:
                         "seventh_lord": seventh_lord, "targets": [],
                     }
 
-                # STAGE 3: intersect the already-scored Dasha periods with transit windows.
-                if use_dasha and use_transits:
-                    correlated_windows = correlate_transit_windows_with_dasha(
-                        transit_windows, scored_dasha_periods
-                    )
-                elif use_dasha:
-                    # Dasha-only mode presents the Stage-1 ranking without transit points.
-                    correlated_windows = scored_dasha_periods
-                else:
-                    # Transit-only results are displayed without artificial Dasha splits.
-                    correlated_windows = []
-                    for window in transit_windows:
-                        start_dt = datetime.combine(window["start_date"], time.min)
-                        end_dt = datetime.combine(window["end_date"] + timedelta(days=1), time.min) - timedelta(microseconds=1)
-                        correlated_windows.append({
-                            "start_datetime": start_dt, "end_datetime": end_dt,
-                            "start_date": window["start_date"], "end_date": window["end_date"],
-                            "mahadasha": "—", "antardasha": "—", "pratyantardasha": "—",
-                            "transit_score": int(window["score"]), "d1_dasha_score": 0,
-                            "d9_score": 0, "d1_nakshatra_score": 0, "d9_nakshatra_score": 0, "nakshatra_lord_results": [], "venus_bonus": 0, "rahu_bonus": 0, "moon_bonus": 0, "dasha_activation_score": 0, "total_score": int(window["score"]),
-                            "transit_signs": window.get("transit_signs", {}),
-                            "activations": window.get("activations", []), "dasha_level_scores": [],
-                        })
-                    correlated_windows.sort(key=lambda item: (-item["total_score"], item["start_datetime"]))
+                # Keep both methods independent: no date intersection or cross-method ranking.
+                # Each helper already returns its own method-specific ranking.
 
                 transit_result["windows"] = transit_windows
                 transit_result["dasha_timeline"] = dasha_timeline
                 transit_result["scored_dasha_periods"] = scored_dasha_periods
                 st.session_state.pop("marriage_ai_window_result", None)
-                transit_result["correlated_windows"] = correlated_windows
                 transit_result["analysis_mode"] = analysis_mode
                 transit_result["chart_signature"] = chart_signature
                 st.session_state["marriage_transit_result"] = transit_result
@@ -2636,181 +2597,143 @@ if result:
                     "Vimshottari at forecast start: "
                     f"{start_dasha['mahadasha']} / {start_dasha['antardasha']} / {start_dasha['pratyantardasha']}"
                 )
+        dasha_periods = transit_result.get("scored_dasha_periods", [])
+        transit_windows = transit_result.get("windows", [])
         if dasha_timeline:
-            preliminary_dasha_periods = transit_result.get("scored_dasha_periods", [])
-            # In Both mode, show only the final combined results table below.
-            # The Dasha-first screening still runs internally before transit calculation.
-            if active_mode != "both":
-                with st.expander("Stage 1 — Vimshottari Dasha screening (before transits)", expanded=True):
-                    st.caption(
-                        "These periods are scored first using MD, AD, PD, their D1/D9 marriage links, "
-                        "and the natal Nakshatra lords of the active Dasha planets. Saturn/Jupiter "
-                        "transits have not yet been applied to this preliminary ranking."
-                    )
-                    dasha_rows = []
-                    for rank, period in enumerate(preliminary_dasha_periods[:40], start=1):
-                        nak_links = "; ".join(
-                            f"{item['nakshatra_lord']} from {', '.join(item['sources'])} "
-                            f"(D1 {item['d1_score']}, D9 {item['d9_score']})"
-                            for item in period["nakshatra_lord_results"]
-                        )
-                        dasha_rows.append({
-                            "Dasha rank": rank,
-                            "From": period["start_datetime"].strftime("%d %b %Y"),
-                            "To": period["end_datetime"].strftime("%d %b %Y"),
-                            "Mahadasha": period["mahadasha"],
-                            "Antardasha": period["antardasha"],
-                            "Pratyantardasha": period["pratyantardasha"],
-                            "D1 Dasha": period["d1_dasha_score"],
-                            "D9 Dasha": period["d9_score"],
-                            "D1 Nakshatra": period["d1_nakshatra_score"],
-                            "D9 Nakshatra": period["d9_nakshatra_score"],
-                            "Venus": period["venus_bonus"],
-                            "Rahu": period["rahu_bonus"],
-                            "Moon": period["moon_bonus"],
-                            "Dasha total": period["dasha_activation_score"],
-                            "Nakshatra-lord links": nak_links,
-                        })
-                    st.dataframe(dasha_rows, use_container_width=True, hide_index=True)
-                    if len(preliminary_dasha_periods) > 40:
-                        st.caption(
-                            f"Showing the 40 highest Dasha-scored periods out of {len(preliminary_dasha_periods)}."
-                        )
-            st.caption(
-                "Stage 1 scores Vimshottari Dasha first. Stage 2 checks Saturn/Jupiter transits "
-                "against those periods. In Both mode, the single results table below is ranked "
-                "by Dasha activation first; transit points break ties."
+            start_dasha = get_vimshottari_at(
+                dasha_timeline, datetime.combine(transit_result["start_date"], time(12, 0))
             )
+            if start_dasha:
+                st.caption(
+                    "Vimshottari at forecast start: "
+                    f"{start_dasha['mahadasha']} / {start_dasha['antardasha']} / {start_dasha['pratyantardasha']}"
+                )
 
-        if not correlated_windows:
-            if active_mode == "transit":
-                st.info("No periods reached the selected minimum transit score. Lower the minimum score or extend the date range.")
-            elif active_mode == "dasha":
+        if active_mode in ("dasha", "both"):
+            st.markdown("#### Vimshottari Dasha analysis")
+            st.caption("Independent Dasha ranking: highest Dasha activation score first. Transit scores are not used here.")
+            if not dasha_periods:
                 st.info("No Vimshottari intervals were found in the selected date range.")
             else:
-                st.info("No transit windows reached the selected minimum score, so no combined periods were found. Lower the minimum score or extend the date range.")
-        else:
-            best = correlated_windows[0]
-            metric_cols = st.columns(9)
-            metric_cols[0].metric("Dasha priority", str(best["dasha_activation_score"]) if active_mode in ("dasha", "both") else "Not used")
-            metric_cols[1].metric("Transit tie-breaker", str(best["transit_score"]) if active_mode in ("transit", "both") else "Not used")
-            metric_cols[2].metric("D1 Dasha points", str(best["d1_dasha_score"]) if active_mode in ("dasha", "both") else "Not used")
-            metric_cols[3].metric("D9 Dasha points", str(best["d9_score"]) if active_mode in ("dasha", "both") else "Not used")
-            metric_cols[4].metric("D1 Nakshatra-lord points", str(best["d1_nakshatra_score"]) if active_mode in ("dasha", "both") else "Not used")
-            metric_cols[5].metric("D9 Nakshatra-lord points", str(best["d9_nakshatra_score"]) if active_mode in ("dasha", "both") else "Not used")
-            metric_cols[6].metric("Venus bonus", str(best["venus_bonus"]) if active_mode in ("dasha", "both") else "Not used")
-            metric_cols[7].metric("Rahu bonus", str(best["rahu_bonus"]) if active_mode in ("dasha", "both") else "Not used")
-            metric_cols[8].metric("Moon bonus", str(best["moon_bonus"]) if active_mode in ("dasha", "both") else "Not used")
+                best_dasha = dasha_periods[0]
+                dasha_cols = st.columns(2)
+                dasha_cols[0].metric("Top Dasha score", str(best_dasha["dasha_activation_score"]))
+                dasha_cols[1].metric(
+                    "Top Dasha period",
+                    f"{best_dasha['start_date']:%d %b %Y} – {best_dasha['end_date']:%d %b %Y}",
+                )
+                dasha_rows = []
+                for rank, period in enumerate(dasha_periods[:40], start=1):
+                    active_text = " | ".join(
+                        f"{item['level']} {item['lord']}: D1 {item['d1_score']}, D9 {item['d9_score']} "
+                        f"(Nakshatra {item['natal_nakshatra']} Pada {item['natal_nakshatra_pada']}, lord {item['natal_nakshatra_lord']})"
+                        for item in period["dasha_level_scores"]
+                    )
+                    nak_links = "; ".join(
+                        f"{item['nakshatra_lord']} from {', '.join(item['sources'])} "
+                        f"(D1 {item['d1_score']}, D9 {item['d9_score']}; "
+                        f"{'already active' if item['active_as'] else 'scored separately'})"
+                        for item in period["nakshatra_lord_results"]
+                    )
+                    dasha_rows.append({
+                        "Dasha rank": rank,
+                        "From": period["start_datetime"].strftime("%d %b %Y"),
+                        "To": period["end_datetime"].strftime("%d %b %Y"),
+                        "Mahadasha": period["mahadasha"],
+                        "Antardasha": period["antardasha"],
+                        "Pratyantardasha": period["pratyantardasha"],
+                        "D1 active": period["d1_dasha_score"],
+                        "D9 active": period["d9_score"],
+                        "D1 Nakshatra": period["d1_nakshatra_score"],
+                        "D9 Nakshatra": period["d9_nakshatra_score"],
+                        "Venus": period["venus_bonus"],
+                        "Rahu": period["rahu_bonus"],
+                        "Moon": period["moon_bonus"],
+                        "Dasha total": period["dasha_activation_score"],
+                        "Active lords": active_text,
+                        "Nakshatra-lord links": nak_links,
+                    })
+                st.dataframe(dasha_rows, use_container_width=True, hide_index=True)
+                if len(dasha_periods) > 40:
+                    st.caption(f"Showing 40 of {len(dasha_periods)} independently ranked Dasha periods.")
 
-            display_rows = []
-            for rank, window in enumerate(correlated_windows[:40], start=1):
-                activation_text = "; ".join(
-                    f"{activation['planet']} {activation['method']} "
-                    f"{activation['target']} (+{activation['points']})"
-                    for activation in window["activations"]
-                )
-                d1_text = " | ".join(
-                    f"{item['level']} {item['lord']}: {item['d1_score']} pts "
-                    f"({'; '.join(item['d1_details'])})"
-                    for item in window["dasha_level_scores"]
-                )
-                d9_text = " | ".join(
-                    f"{item['level']} {item['lord']}: {item['d9_score']} pts "
-                    f"({'; '.join(item['d9_details'])})"
-                    + (f"; Venus +{item['venus_bonus']}" if item["venus_bonus"] else "")
-                    + (f"; Rahu +{item['rahu_bonus']}" if item["rahu_bonus"] else "")
-                    + (f"; Moon +{item['moon_bonus']}" if item["moon_bonus"] else "")
-                    for item in window["dasha_level_scores"]
-                )
-                nakshatra_text = " | ".join(
-                    f"{', '.join(item['sources'])} → {item['nakshatra_lord']} "
-                    f"(for {', '.join(item['nakshatras'])}): "
-                    f"D1 +{item['d1_score']} ({'; '.join(item['d1_details'])}); "
-                    f"D9 +{item['d9_score']} ({'; '.join(item['d9_details'])}); "
-                    + (f"already active as {', '.join(item['active_as'])}" if item["active_as"] else "scored separately")
-                    for item in window["nakshatra_lord_results"]
-                )
-                display_rows.append({
-                    "Rank": rank,
-                    "From": window["start_datetime"].strftime("%d %b %Y %H:%M"),
-                    "To": window["end_datetime"].strftime("%d %b %Y %H:%M"),
-                    "Mahadasha": window["mahadasha"],
-                    "Antardasha": window["antardasha"],
-                    "Pratyantardasha": window.get("pratyantardasha", "—"),
-                    "Dasha total": window["dasha_activation_score"],
-                    "Transit (tie-breaker)": window["transit_score"],
-                    "D1 Dasha": window["d1_dasha_score"],
-                    "D9 Dasha": window["d9_score"],
-                    "D1 Nakshatra lord": window["d1_nakshatra_score"],
-                    "D9 Nakshatra lord": window["d9_nakshatra_score"],
-                    "Nakshatra lord links": nakshatra_text,
-                    "Venus bonus": window["venus_bonus"],
-                    "Rahu bonus": window["rahu_bonus"],
-                    "Moon bonus": window["moon_bonus"],
-                    "Combined": window["total_score"],
-                    "D1 Dasha breakdown": d1_text,
-                    "D9 Dasha breakdown": d9_text,
-                    "Transit activations": activation_text,
-                })
-            st.caption(
-                "Ranking priority: highest Dasha activation score first (D1/D9 links, "
-                "Nakshatra-lord activation and Venus/Rahu/Moon bonuses); when Dasha scores tie, "
-                "higher Saturn/Jupiter transit points rank first."
-            )
-            st.dataframe(display_rows, use_container_width=True, hide_index=True)
-
-            ai_analysis_signature = json.dumps({
-                "chart": chart_signature,
-                "start": transit_result["start_date"].isoformat(),
-                "end": transit_result["end_date"].isoformat(),
-                "mode": active_mode,
-            }, sort_keys=True)
-
-            if active_mode == "both":
-                st.markdown("#### AI synthesis — approximate marriage period")
-                st.caption(
-                    "Groq receives only the 12 highest-ranked matching periods in a compact format. "
-                    "The app keeps the complete ranking locally; Dasha activation is primary "
-                    "and transit points are only a tie-breaker."
-                )
-                if st.button(
-                    "Ask Groq AI for a 6–12 month marriage window",
-                    type="primary",
-                    use_container_width=True,
-                    key="ask_groq_marriage_window",
-                    disabled=not correlated_windows,
-                ):
-                    groq_key = get_ai_api_key("GROQ_API_KEY")
-                    if not groq_key:
-                        st.error("Add GROQ_API_KEY in Streamlit Cloud Secrets to use this AI synthesis.")
-                    else:
-                        try:
-                            prompt = build_ai_marriage_window_prompt(
-                                result, correlated_windows,
-                                transit_result["start_date"], transit_result["end_date"],
-                            )
-                            with st.spinner("Groq is synthesizing the Dasha and transit evidence..."):
-                                ai_text = _call_openai_compatible_ai("Groq", groq_key, prompt)
-                            st.session_state["marriage_ai_window_result"] = {
-                                "signature": ai_analysis_signature,
-                                "text": ai_text,
-                            }
-                        except RuntimeError as exc:
-                            st.error(f"Groq marriage-window synthesis failed: {exc}")
-
-                ai_result = st.session_state.get("marriage_ai_window_result")
-                if ai_result and ai_result.get("signature") == ai_analysis_signature:
-                    st.markdown(ai_result["text"])
+        if active_mode in ("transit", "both"):
+            st.markdown("#### Saturn/Jupiter transit analysis")
+            st.caption("Independent transit ranking: highest Saturn/Jupiter transit score first. Dasha scores are not used here.")
+            if not transit_windows:
+                st.info("No transit windows reached the selected minimum score. Lower the minimum score or extend the date range.")
             else:
-                st.caption(
-                    "The Groq 6–12 month synthesis button is available when both Dasha "
-                    "and transit analysis are selected."
+                best_transit = transit_windows[0]
+                transit_cols = st.columns(2)
+                transit_cols[0].metric("Top transit score", str(best_transit["score"]))
+                transit_cols[1].metric(
+                    "Top transit window",
+                    f"{best_transit['start_date']:%d %b %Y} – {best_transit['end_date']:%d %b %Y}",
                 )
+                transit_rows = []
+                for rank, window in enumerate(transit_windows[:40], start=1):
+                    activation_text = "; ".join(
+                        f"{activation['planet']} {activation['method']} {activation['target']} "
+                        f"(+{activation['points']})"
+                        for activation in window["activations"]
+                    )
+                    transit_rows.append({
+                        "Transit rank": rank,
+                        "From": window["start_date"].strftime("%d %b %Y"),
+                        "To": window["end_date"].strftime("%d %b %Y"),
+                        "Transit score": window["score"],
+                        "Saturn sign": window.get("transit_signs", {}).get("Saturn", "—"),
+                        "Jupiter sign": window.get("transit_signs", {}).get("Jupiter", "—"),
+                        "Retrograde at start": window.get("retrograde_at_start", {}),
+                        "Activations": activation_text,
+                    })
+                st.dataframe(transit_rows, use_container_width=True, hide_index=True)
+                if len(transit_windows) > 40:
+                    st.caption(f"Showing 40 of {len(transit_windows)} independently ranked transit windows.")
 
-            if len(correlated_windows) > 40:
-                st.caption(
-                    f"Showing the 40 highest combined-score periods out of {len(correlated_windows)} matching periods."
-                )
+        ai_analysis_signature = json.dumps({
+            "chart": chart_signature,
+            "start": transit_result["start_date"].isoformat(),
+            "end": transit_result["end_date"].isoformat(),
+            "mode": active_mode,
+        }, sort_keys=True)
+
+        if active_mode == "both":
+            st.markdown("#### AI synthesis — independent Dasha and transit predictions")
+            st.caption(
+                f"Groq receives both complete datasets separately: {len(dasha_periods)} Dasha periods "
+                f"and {len(transit_windows)} transit windows. Neither method is used as a tie-breaker."
+            )
+            if st.button(
+                "Ask Groq AI to analyse both methods and predict",
+                type="primary",
+                use_container_width=True,
+                key="ask_groq_marriage_window",
+                disabled=not (dasha_periods or transit_windows),
+            ):
+                groq_key = get_ai_api_key("GROQ_API_KEY")
+                if not groq_key:
+                    st.error("Add GROQ_API_KEY in Streamlit Cloud Secrets to use this AI synthesis.")
+                else:
+                    try:
+                        prompt = build_ai_marriage_window_prompt(
+                            result, dasha_periods, transit_windows,
+                            transit_result["start_date"], transit_result["end_date"],
+                        )
+                        with st.spinner("Groq is analysing the independent Dasha and transit datasets..."):
+                            ai_text = _call_openai_compatible_ai("Groq", groq_key, prompt)
+                        st.session_state["marriage_ai_window_result"] = {
+                            "signature": ai_analysis_signature,
+                            "text": ai_text,
+                        }
+                    except RuntimeError as exc:
+                        st.error(f"Groq marriage-window synthesis failed: {exc}")
+
+            ai_result = st.session_state.get("marriage_ai_window_result")
+            if ai_result and ai_result.get("signature") == ai_analysis_signature:
+                st.markdown(ai_result["text"])
+        else:
+            st.caption("AI synthesis of both methods is available when both Dasha and transit analysis are selected.")
 
             with st.expander("How the selected marriage-timing score is calculated"):
                 st.markdown("""**1. D1 Saturn/Jupiter transit score**
@@ -2842,7 +2765,7 @@ if result:
 - If that Nakshatra lord is already the active MD, AD or PD lord, it is not double-counted; its existing active-Dasha score is shown instead.
 - Repeated references to the same Nakshatra lord within one period are grouped and scored once.
 
-**Combined score in Both mode = D1 transit points + D1/D9 scores for active MD/AD/PD lords + D1/D9 Nakshatra-lord scores + Venus/Rahu/Moon Dasha bonuses.** Ranking is lexicographic: Dasha activation points are the primary criterion, and transit points are used only to break equal Dasha scores. The arithmetic combined score is displayed for reference and does not override this ranking order. In Transit-only mode, only transit points are used. In Dasha-only mode, the Dasha activation components determine ranking.
+**The two methods are scored and ranked independently.** Transit ranking uses only Saturn/Jupiter transit points. Dasha ranking uses only D1/D9 links for active MD/AD/PD lords, natal Nakshatra-lord links and Venus/Rahu/Moon Dasha bonuses. When both methods are selected, Groq reviews the two separate datasets, compares their timing qualitatively, and provides independent findings plus an overall synthesis. No cross-method score or tie-breaker is used.
 """)
         st.warning(
             "This is a rule-based astrological screening score, not a statistical probability or a guarantee "
