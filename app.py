@@ -454,7 +454,7 @@ def call_groq_marriage_analysis(api_key, prompt):
     # The previous 2,400-token completion reserve pushed this complete timeline
     # over Groq on-demand's 8,000 TPM ceiling. Keep the chart-wide default unchanged.
     return _call_openai_compatible_ai(
-        "Groq", api_key, prompt, max_completion_tokens=1400
+        "Groq", api_key, prompt, max_completion_tokens=1000
     )
 
 
@@ -2060,28 +2060,8 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
             )
             lord_profiles.setdefault(lord, profile)
 
-        nk_rows = []
-        for nk in item.get("nakshatra_lord_results", []) or []:
-            sources = []
-            for source in nk.get("sources", []) or []:
-                parts = clean(source).split()
-                if len(parts) >= 2:
-                    sources.append(f"{role_codes.get(parts[0], parts[0][:1])}:{parts[-1]}")
-                else:
-                    sources.append(clean(source))
-            active = ",".join(
-                role_codes.get(clean(x), clean(x)[:1])
-                for x in (nk.get("active_as") or [])
-            ) or "-"
-            separately = "Y" if nk.get("counted_separately") else "N"
-            nk_rows.append(
-                f"{clean(nk.get('nakshatra_lord'))}"
-                f"({','.join(sources)};{nk.get('d1_score', 0)}/{nk.get('d9_score', 0)};"
-                f"sep={separately};active={active})"
-            )
-
-        start_text = dt_start(item).strftime("%d-%m-%Y")
-        end_text = dt_end(item).strftime("%d-%m-%Y")
+        start_text = dt_start(item).strftime("%d%b%y")
+        end_text = dt_end(item).strftime("%d%b%y")
         gate = "Y" if eligible else (
             "N-MD" if not item.get("mahadasha_allows_marriage") else "N-AD"
         )
@@ -2089,16 +2069,13 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
             "mahadasha_priority_score", "antardasha_priority_score",
             "pratyantardasha_priority_score",
         ))
-        scores = "/".join(str(item.get(key, 0)) for key in (
-            "d1_dasha_score", "d9_score", "d1_nakshatra_score",
-            "d9_nakshatra_score", "venus_bonus", "jupiter_bonus",
-            "rahu_bonus", "moon_bonus", "dasha_activation_score",
-        ))
+        total = item.get("dasha_activation_score", 0)
+        # D1/D9 and natal-Nakshatra details are supplied once in LORD PROFILES.
+        # The row retains its full chronology, active MD/AD/PD, gate and level scores.
         dasha_lines.append(
-            f"{code}|r{original_dasha_rank[id(item)]}|{start_text}..{end_text}|"
+            f"{code}|r{original_dasha_rank[id(item)]}|{start_text}-{end_text}|"
             f"{running_lords.get('M', '?')}/{running_lords.get('A', '?')}/"
-            f"{running_lords.get('P', '?')}|gate={gate}|p={priority}|s={scores}|"
-            f"NK={','.join(nk_rows) or '-'}"
+            f"{running_lords.get('P', '?')}|{gate}|p{priority}|tot{total}"
         )
 
     profile_lines = [lord_profiles[key] for key in sorted(lord_profiles)]
@@ -2282,13 +2259,6 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
                 f"{family}:{detail}@{','.join(sorted(episode_ids))}"
             )
 
-    def placement_text(positions):
-        return ";".join(
-            f"{planet}={data.get('sign', '?')}/H{data.get('house', '?')}/"
-            f"{data.get('degree', '?')}/Rx{int(bool(data.get('retrograde', False)))}"
-            for planet, data in positions.items()
-        )
-
     asc_sign_index = int(chart["ascendant"]["sign_index"])
     seventh_sign_index = (asc_sign_index + 6) % 12
     first_lord = SIGN_LORDS[RASHIS[asc_sign_index]]
@@ -2297,60 +2267,49 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
     moon_nakshatra_lord = VIMSHOTTARI_SEQUENCE[NAKSHATRAS.index(moon_nakshatra) % 9]
 
     prompt = "\n".join([
-        "ASTRODECODER | FULL CHRONOLOGICAL VEDIC MARRIAGE-TIMING REVIEW",
-        "Use only the supplied computed chart, Dasha and transit data. Do not recalculate astronomy, dates, scores or placements. Astrology is a traditional interpretive framework, not scientifically validated; never present timing as certain or give probabilities.",
-        f"Forecast: {start_date:%d %b %Y}..{end_date:%d %b %Y}. Gender={chart.get('gender', 'unspecified')}.",
-        f"D1: Lagna={chart['ascendant']['sign']} ({chart['ascendant'].get('degree', '?')}); 7H={RASHIS[seventh_sign_index]}; 1L={first_lord}; 7L={seventh_lord}.",
-        f"D9 Lagna={chart['d9_ascendant']['sign']} ({chart['d9_ascendant'].get('degree', '?')}). Moon Nakshatra={moon_nakshatra}-{moon_pada}; lord={moon_nakshatra_lord}.",
-        "D1 placements: " + placement_text(chart["positions"]),
-        "D9 placements: " + placement_text(chart["d9_positions"]),
+        "ASTRODECODER | VEDIC MARRIAGE TIMING",
+        "Use supplied calculations only; do not recalculate. Astrology is interpretive, not certain or scientifically validated. No probabilities.",
+        f"Range {start_date:%d%b%y}-{end_date:%d%b%y}; gender={chart.get('gender', 'unspecified')}.",
+        f"D1 Lagna={chart['ascendant']['sign']}; 7H={RASHIS[seventh_sign_index]}; 1L={first_lord}; 7L={seventh_lord}.",
+        f"D9 Lagna={chart['d9_ascendant']['sign']}; Moon={moon_nakshatra}-{moon_pada}/{moon_nakshatra_lord}.",
+        f"Gate rule: MD and AD each need {DASHA_MARRIAGE_PERMISSION_MIN_SCORE}; Y=both pass; N-MD/N-AD=blocked; PD refines only. MD>AD>PD hierarchy. Never add Dasha and transit scores.",
+        "Lord profiles are deduplicated; apply a lord's D1/D9 links, Nakshatra lord and V/J/R/M bonuses whenever it appears as MD, AD or PD. D1/D9 profile details and row priority scores must not be double-counted.",
         "",
-        "NON-NEGOTIABLE SCORING RULES:",
-        f"MD and AD must each independently reach {DASHA_MARRIAGE_PERMISSION_MIN_SCORE}; gate=Y means both pass. X rows are blocked; gate=N-MD or N-AD identifies the failed gate. PD only refines timing and never overrides a failed MD/AD.",
-        "MD is background, AD is secondary permission, PD is fine timing. Assess in that hierarchy. Do not combine Dasha and transit scores. Transit points are method-specific and not probabilities; each configuration is scored once.",
-        "Use each lord profile below for the repeated D1/D9 placement and natal Nakshatra evidence. Row NK entries show which running lord supplied each Nakshatra lord and whether its link was separately scored; do not double count active lords.",
+        "LORD PROFILES (D1/D9 links, scores, natal Nakshatra/pada/lord; V/J/R/M=bonus):",
+        "\n".join(profile_lines) if profile_lines else "None.",
         "",
-        "LORD PROFILES (deduplicated; apply to every row containing that lord):",
-        "\n".join(profile_lines) if profile_lines else "No lord profiles supplied.",
+        f"EVERY DASHA ROW ({len(dasha_lines)}; {eligible_count} eligible D; {blocked_count} blocked X), chronological: ID|originalRank|dates|MD/AD/PD|gate|MD/AD/PD priority|total.",
+        "\n".join(dasha_lines) if dasha_lines else "None.",
         "",
-        f"ALL DASHA ROWS ({len(dasha_lines)} total; {eligible_count} eligible D rows; {blocked_count} blocked X rows). Chronological; r=original score rank; p=MD/AD/PD priority; s=D1/D9/NakD1/NakD9/Venus/Jupiter/Rahu/Moon/total:",
-        "\n".join(dasha_lines) if dasha_lines else "No Dasha rows.",
+        "ELIGIBLE EPISODES:",
+        "\n".join(episode_lines) if episode_lines else "None.",
         "",
-        "CONTIGUOUS ELIGIBLE EPISODES:",
-        "\n".join(episode_lines) if episode_lines else "No eligible episode.",
+        "ALL GAPS (intervening days and blocked MD/AD rows):",
+        "\n".join(gap_lines) if gap_lines else "No separate eligible episodes.",
         "",
-        "GAPS BETWEEN ELIGIBLE EPISODES (exact intervening days and blockers):",
-        "\n".join(gap_lines) if gap_lines else "No separate eligible episodes; no inter-episode gap.",
+        "EVERY SATURN/JUPITER TRANSIT ROW (chronological; O=occupation, A=aspect; Rx=retrograde):",
+        "\n".join(transit_lines) if transit_lines else "None.",
         "",
-        f"ALL SATURN/JUPITER TRANSIT ROWS ({len(transit_lines)}; chronological; r=original score rank; O=occupation; A=aspect; Rx order=Saturn,Jupiter):",
-        "\n".join(transit_lines) if transit_lines else "No transit rows.",
+        "EPISODE / TRANSIT CROSS-CHECK (exact overlap or nearest three separations):",
+        "\n".join(convergence_lines) if convergence_lines else "No eligible episode.",
         "",
-        "DASHA-TRANSIT CROSS-CHECK (exact overlaps; otherwise nearest three and day separation):",
-        "\n".join(convergence_lines) if convergence_lines else "No eligible episode for comparison.",
+        "REPEATED TRANSIT FACTORS:",
+        "\n".join(recurring_transit_lines) if recurring_transit_lines else "None.",
         "",
-        "REPEATED TRANSIT SIGNATURES:",
-        "\n".join(recurring_transit_lines) if recurring_transit_lines else "No repeated transit activation.",
+        "FACTORS REPEATED ACROSS ELIGIBLE EPISODES:",
+        "\n".join(recurring_dasha_lines) if recurring_dasha_lines else "None.",
         "",
-        "REPEATED DASHA / NAKSHATRA / D1-D9 SIGNATURES ACROSS SEPARATE EPISODES:",
-        "\n".join(recurring_dasha_lines) if recurring_dasha_lines else "No repeated Dasha signature.",
-        "",
-        "ANALYSIS TASK:",
-        "1) Identify the strongest focused date window and cite its Dasha and transit IDs. Distinguish exact overlap from near-support.",
-        "2) Test whether separated eligible episodes share meaningful MD/AD lords, natal Nakshatra lords, repeated D1 7H or D9 1H/7H links, and repeated Saturn/Jupiter activations of the same targets.",
-        "3) Propose a broader recurring phase only when upper-level permission or several independent signatures recur across the gap. Label it a recurring phase WITH GAPS, never continuously favourable. List every eligible sub-window and every gap with its exact days and blocker.",
-        "4) Do not bridge a gap on proximity or a repeated PD alone. A blocked MD is a major break. A supportive MD with failed AD may be a background phase but not a marriage-permissive interval.",
-        "5) Explain MD, AD and PD separately; describe transit evidence separately. Identify which factors recur and which do not. Do not force convergence where none exists.",
-        "6) Provide a compact chronological table: window/dates, Dasha IDs and lords, transit IDs/activations, gap status, interpretation. Include every eligible episode and all gaps.",
-        "7) End with (a) narrowest strongest opportunity, (b) any broader recurring phase with gaps, and (c) periods lacking support. Be detailed, evidence-led, cautious and explicit about contradictions. Do not invent events or extrapolate beyond the forecast dates.",
+        "ANALYSE: (1) strongest narrow window with Dasha/transit IDs; exact overlap vs near-support. (2) compare separate episodes for recurring MD/AD, Nakshatra lords, D1 7H, D9 1H/7H links and repeated Saturn/Jupiter targets. (3) Group episodes into a wider phase only if upper-level permission or multiple independent factors recur; label WITH GAPS, list every sub-window and exact gap/blocker. (4) Never bridge on proximity or PD alone; blocked MD is a major break, failed AD is not marriage-permissive. (5) Explain MD/AD/PD hierarchy and transit support separately; do not force convergence. (6) Give a compact chronological table covering all eligible episodes and all gaps. (7) End with best narrow window, any recurring phase with gaps, and unsupported intervals. Cite IDs/dates. No extrapolation or invented events.",
     ])
 
-    max_prompt_chars = 18000
+    # Keep ample room below Groq's 8,000 TPM ceiling for completion and tokenization variance.
+    max_prompt_chars = 12000
     if len(prompt) > max_prompt_chars:
         raise RuntimeError(
-            f"The compact complete timeline contains {len(dasha_lines)} Dasha rows, "
-            f"{len(transit_lines)} transit rows and {len(prompt):,} prompt characters, "
-            f"above the {max_prompt_chars:,}-character Groq prompt limit. No rows were omitted. "
-            "The forecast range is too large even after compact encoding; narrow the dates and retry."
+            f"The complete compact timeline contains {len(dasha_lines)} Dasha rows, "
+            f"{len(transit_lines)} transit rows and {len(prompt):,} characters. "
+            f"The safe Groq input budget is {max_prompt_chars:,} characters; no rows were omitted. "
+            "Narrow the forecast dates and retry."
         )
     return prompt
 
