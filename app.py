@@ -1687,7 +1687,7 @@ def natal_nakshatra_lord_for_planet(planet, d1_positions):
 def score_vimshottari_periods(
     dasha_timeline, d1_positions, d1_ascendant, d9_positions, d9_ascendant
 ):
-    """Stage 1: score Vimshottari MD/AD/PD periods before checking transits."""
+    """Score Dasha lords individually and rank MD first, then AD, then PD."""
     scored_periods = []
     for dasha_period in dasha_timeline.get("intervals", []):
         active_levels = [
@@ -1696,6 +1696,7 @@ def score_vimshottari_periods(
             ("Pratyantardasha", dasha_period["pratyantardasha"]),
         ]
         level_results = []
+        level_priority_order = {"Mahadasha": 0, "Antardasha": 1, "Pratyantardasha": 2}
         d1_dasha_score = 0
         d9_score = 0
         venus_bonus = 0
@@ -1729,6 +1730,8 @@ def score_vimshottari_periods(
                 "jupiter_bonus": lord_jupiter_bonus,
                 "rahu_bonus": lord_rahu_bonus,
                 "moon_bonus": lord_moon_bonus,
+                "nakshatra_lord_score": 0,
+                "priority_score": 0,
                 "natal_nakshatra": nak_info["nakshatra"] if nak_info else "Unavailable",
                 "natal_nakshatra_pada": nak_info["pada"] if nak_info else None,
                 "natal_nakshatra_lord": nak_info["lord"] if nak_info else "Unavailable",
@@ -1745,9 +1748,11 @@ def score_vimshottari_periods(
             group = nakshatra_groups.setdefault(nak_lord, {
                 "nakshatra_lord": nak_lord,
                 "sources": [],
+                "source_levels": [],
                 "nakshatras": [],
             })
             group["sources"].append(f"{level} {planet}")
+            group["source_levels"].append(level)
             group["nakshatras"].append(
                 f"{planet}: {nak_info['nakshatra']} Pada {nak_info['pada']}"
             )
@@ -1773,6 +1778,20 @@ def score_vimshottari_periods(
                 d1_nakshatra_score += n_d1_score
                 d9_nakshatra_score += n_d9_score
                 counted_separately = True
+
+                # Count each distinct Nakshatra lord once, under the highest-
+                # priority source level (MD before AD before PD).
+                source_levels = group.get("source_levels", [])
+                if source_levels:
+                    primary_source_level = min(
+                        source_levels,
+                        key=lambda name: level_priority_order.get(name, 99),
+                    )
+                    for level_result in level_results:
+                        if level_result["level"] == primary_source_level:
+                            level_result["nakshatra_lord_score"] += n_d1_score + n_d9_score
+                            break
+
             nakshatra_lord_results.append({
                 "nakshatra_lord": nak_lord,
                 "sources": group["sources"],
@@ -1784,6 +1803,22 @@ def score_vimshottari_periods(
                 "d9_score": n_d9_score,
                 "d9_details": n_d9_details,
             })
+
+        # Each level's priority score includes its own D1/D9 links, bonuses,
+        # and any separately-counted Nakshatra-lord link attributed to it.
+        for level_result in level_results:
+            level_result["priority_score"] = (
+                level_result["d1_score"] + level_result["d9_score"]
+                + level_result["nakshatra_lord_score"]
+                + level_result["venus_bonus"] + level_result["jupiter_bonus"]
+                + level_result["rahu_bonus"] + level_result["moon_bonus"]
+            )
+        priority_by_level = {
+            item["level"]: item["priority_score"] for item in level_results
+        }
+        mahadasha_priority_score = priority_by_level.get("Mahadasha", 0)
+        antardasha_priority_score = priority_by_level.get("Antardasha", 0)
+        pratyantardasha_priority_score = priority_by_level.get("Pratyantardasha", 0)
 
         dasha_activation_score = (
             d1_dasha_score + d9_score
@@ -1809,6 +1844,9 @@ def score_vimshottari_periods(
             "jupiter_bonus": jupiter_bonus,
             "rahu_bonus": rahu_bonus,
             "moon_bonus": moon_bonus,
+            "mahadasha_priority_score": mahadasha_priority_score,
+            "antardasha_priority_score": antardasha_priority_score,
+            "pratyantardasha_priority_score": pratyantardasha_priority_score,
             "dasha_activation_score": dasha_activation_score,
             "total_score": dasha_activation_score,
             "transit_signs": {},
@@ -1816,9 +1854,13 @@ def score_vimshottari_periods(
             "dasha_level_scores": level_results,
         })
 
-    # Stage-1 order is Dasha activation strength, then earliest date.
+    # Strict hierarchy: MD first, AD only breaks an MD tie, and PD only
+    # breaks a tie at both higher levels. Aggregate total is reference only.
     scored_periods.sort(key=lambda item: (
-        -item["dasha_activation_score"], item["start_datetime"]
+        -item["mahadasha_priority_score"],
+        -item["antardasha_priority_score"],
+        -item["pratyantardasha_priority_score"],
+        item["start_datetime"],
     ))
     return scored_periods
 
@@ -1858,6 +1900,11 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
                 f"({nk.get('d1_score', 0)},{nk.get('d9_score', 0)})"
             )
 
+        priority_tuple = (
+            item.get("mahadasha_priority_score", 0),
+            item.get("antardasha_priority_score", 0),
+            item.get("pratyantardasha_priority_score", 0),
+        )
         score_tuple = (
             item.get("dasha_activation_score", 0),
             item.get("d1_dasha_score", 0),
@@ -1872,7 +1919,8 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         dasha_lines.append(
             f"D{rank}|{item['start_date']:%Y%m%d}-{item['end_date']:%Y%m%d}|"
             f"{pcode(item.get('mahadasha'))}/{pcode(item.get('antardasha'))}/{pcode(item.get('pratyantardasha'))}|"
-            f"{','.join(map(str, score_tuple))}|L:{';'.join(active)}|NK:{';'.join(nak_lords)}"
+            f"{','.join(map(str, score_tuple))}|PRI:{','.join(map(str, priority_tuple))}|"
+            f"L:{';'.join(active)}|NK:{';'.join(nak_lords)}"
         )
 
     transit_lines = []
@@ -1917,7 +1965,12 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         "You are given TWO INDEPENDENT analyses: a Dasha dataset and a Saturn/Jupiter transit dataset.",
         "They were scored independently. Do NOT merge their scores, do NOT create a combined ranking,",
         "and do NOT use either method as a tie-breaker for the other.",
-        "Analyse and rank the Dasha periods ONLY by their Dasha activation score.",
+        "Dasha ranking is hierarchical, not by aggregate total: PRI fields are Mahadasha, Antardasha, Pratyantardasha priority scores in that order.",
+        "Compare Mahadasha priority score first. Only if equal compare Antardasha; only if both equal compare Pratyantardasha; only if all three tie use earlier start date.",
+        "A higher Mahadasha score must always outrank any period with a lower Mahadasha score, regardless of its Antardasha, Pratyantardasha or aggregate total.",
+        "A higher Antardasha score breaks ties only between periods with equal Mahadasha score. Pratyantardasha breaks ties only after both higher levels are equal.",
+        "The aggregate score tuple is reference information only and MUST NOT override this hierarchy.",
+        "Analyse and rank the Dasha periods using this strict MD > AD > PD priority.",
         "Transit score is the raw daily total of Saturn/Jupiter points for that window; it is NOT accumulated across the window duration.",
         "Transit windows are ranked by two criteria: daily Saturn/Jupiter points first (descending), then duration in days (descending).",
         "A window with more daily points ranks above one with fewer points; when point totals tie, the longer window ranks higher.",
@@ -1928,7 +1981,8 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         "Then compare the date ranges qualitatively: identify agreement, overlap, sequence,",
         "and disagreement between the two independent methods. Both methods have equal status",
         "as separate evidence streams; one does not break ties in the other.",
-        "Dasha score tuple order: total,D1-active,D9-active,D1-Nak-lords,D9-Nak-lords,Venus,Jupiter,Rahu,Moon. Each named Dasha lord earns +1 at every MD/AD/PD level where it is active.",
+        "PRI tuple order: Mahadasha priority score, Antardasha priority score, Pratyantardasha priority score. These are the exclusive Dasha ranking keys in hierarchical order.",
+        "Aggregate score tuple order (display/reference only): total,D1-active,D9-active,D1-Nak-lords,D9-Nak-lords,Venus,Jupiter,Rahu,Moon. Each named Dasha lord earns +1 at its active MD/AD/PD level and is included in that level's priority score.",
         "Dasha active detail: M/A/P means MD/AD/PD; planet codes Su Mo Ma Me Ju Ve Sa Ra Ke.",
         "Active detail format is level+planet@natalNakshatraCode.pada>natalNakshatraLord(D1,D9).",
         "NK * means that Nakshatra lord is already active as MD/AD/PD and is not separately counted.",
@@ -1938,12 +1992,13 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         f"D1 Ascendant: {chart['ascendant']['sign']}; D9 Ascendant: {chart['d9_ascendant']['sign']}.",
         "D1 natal placements (planet:sign/whole-sign house): " + d1_placements,
         "D9 natal placements (planet:sign/whole-sign house): " + d9_placements,
-        f"DASHA DATASET: {len(dasha_lines)} periods, already sorted by Dasha score descending, date ascending.",
+        f"DASHA DATASET: {len(dasha_lines)} periods, already sorted by Mahadasha priority score descending, then Antardasha, then Pratyantardasha, then start date.",
         "\n".join(dasha_lines),
         f"TRANSIT DATASET: {len(transit_lines)} windows, already sorted by transit score descending, date ascending.",
         "\n".join(transit_lines),
         "PREDICTION TASK: Analyse both complete datasets internally, keeping Dasha and transit scoring independent.",
-        "Choose the strongest Dasha date window using Dasha ranking only. For the transit-based date window, copy the dates of the pre-ranked first entry T1, ranked by daily points descending and then duration descending.",
+        "Choose the strongest Dasha date window by copying the dates from the first Dasha entry D1. Do not choose another period because its aggregate total, AD or PD is larger when its MD priority score is lower.",
+        "For the transit-based date window, copy the dates of the pre-ranked first entry T1, ranked by daily points descending and then duration descending.",
         "Then provide an overall date window only when the two methods show a meaningful agreement or sequence. Do not force agreement or invent dates when they conflict.",
         "STRICT OUTPUT FORMAT — output exactly these three lines and nothing else:",
         "Dasha-based window: DD Month YYYY – DD Month YYYY (or Not identified)",
@@ -2900,13 +2955,18 @@ if result:
 
         if active_mode in ("dasha", "both"):
             st.markdown("#### Vimshottari Dasha analysis")
-            st.caption("Independent Dasha ranking: highest Dasha activation score first. Transit scores are not used here.")
+            st.caption("Dasha priority is hierarchical: Mahadasha score first, then Antardasha, then Pratyantardasha. Aggregate total cannot override a higher-level score. Transit scores are not used here.")
             if not dasha_periods:
                 st.info("No Vimshottari intervals were found in the selected date range.")
             else:
                 best_dasha = dasha_periods[0]
                 dasha_cols = st.columns(2)
-                dasha_cols[0].metric("Top Dasha score", str(best_dasha["dasha_activation_score"]))
+                dasha_cols[0].metric(
+                    "Top Dasha priority (MD / AD / PD)",
+                    f"{best_dasha['mahadasha_priority_score']} / "
+                    f"{best_dasha['antardasha_priority_score']} / "
+                    f"{best_dasha['pratyantardasha_priority_score']}",
+                )
                 dasha_cols[1].metric(
                     "Top Dasha period",
                     f"{best_dasha['start_date']:%d %b %Y} – {best_dasha['end_date']:%d %b %Y}",
@@ -2939,7 +2999,10 @@ if result:
                         "Jupiter": period["jupiter_bonus"],
                         "Rahu": period["rahu_bonus"],
                         "Moon": period["moon_bonus"],
-                        "Dasha total": period["dasha_activation_score"],
+                        "Mahadasha priority": period["mahadasha_priority_score"],
+                        "Antardasha priority": period["antardasha_priority_score"],
+                        "Pratyantardasha priority": period["pratyantardasha_priority_score"],
+                        "Dasha total (reference)": period["dasha_activation_score"],
                         "Active lords": active_text,
                         "Nakshatra-lord links": nak_links,
                     })
@@ -3052,9 +3115,11 @@ if result:
 - AstroDecoder identifies the natal D1 Nakshatra and its Vimshottari lord for each active Dasha planet.
 - The Nakshatra lord receives the same D1 7th-house and D9 1st/7th-house activation scoring as a running Dasha lord.
 - If that Nakshatra lord is already the active MD, AD or PD lord, it is not double-counted; its existing active-Dasha score is shown instead.
-- Repeated references to the same Nakshatra lord within one period are grouped and scored once.
+- Repeated references to the same Nakshatra lord within one period are grouped and scored once; that score is assigned to the highest-priority source level (MD before AD before PD).
 
-**The two methods are scored and ranked independently.** Transit windows rank by daily Saturn/Jupiter points descending, then duration descending, with earlier start date as the final tie-breaker. Dasha ranking uses only D1/D9 links for active MD/AD/PD lords, natal Nakshatra-lord links and Venus/Jupiter/Rahu/Moon Dasha bonuses. When both methods are selected, Groq reviews the two separate datasets, compares their timing qualitatively, and provides independent findings plus an overall synthesis. No cross-method score or tie-breaker is used.
+**Dasha hierarchy:** each level's priority score includes its D1/D9 links, bonuses and any separately-counted Nakshatra-lord link attributed to it. Periods are ranked lexicographically: Mahadasha score first; Antardasha breaks a Mahadasha tie; Pratyantardasha breaks a tie at both higher levels; start date breaks a complete tie. Aggregate total is displayed for reference only and cannot override the MD > AD > PD hierarchy.
+
+**The two methods are scored and ranked independently.** Transit windows rank by daily Saturn/Jupiter points descending, then duration descending, with earlier start date as the final tie-breaker. Dasha ranking uses D1/D9 links for active MD/AD/PD lords, natal Nakshatra-lord links and Venus/Jupiter/Rahu/Moon Dasha bonuses, prioritised MD > AD > PD. When both methods are selected, Groq reviews the two separate datasets, compares their timing qualitatively, and provides independent findings plus an overall synthesis. No cross-method score or tie-breaker is used.
 """)
         st.warning(
             "This is a rule-based astrological screening score, not a statistical probability or a guarantee "
