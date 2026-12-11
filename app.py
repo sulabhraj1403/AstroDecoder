@@ -1684,6 +1684,9 @@ def natal_nakshatra_lord_for_planet(planet, d1_positions):
     }
 
 
+DASHA_MARRIAGE_PERMISSION_MIN_SCORE = 2
+
+
 def score_vimshottari_periods(
     dasha_timeline, d1_positions, d1_ascendant, d9_positions, d9_ascendant
 ):
@@ -1820,6 +1823,28 @@ def score_vimshottari_periods(
         antardasha_priority_score = priority_by_level.get("Antardasha", 0)
         pratyantardasha_priority_score = priority_by_level.get("Pratyantardasha", 0)
 
+        # MD and AD must independently permit marriage before PD can refine timing.
+        mahadasha_allows_marriage = (
+            mahadasha_priority_score >= DASHA_MARRIAGE_PERMISSION_MIN_SCORE
+        )
+        antardasha_allows_marriage = (
+            antardasha_priority_score >= DASHA_MARRIAGE_PERMISSION_MIN_SCORE
+        )
+        pratyantardasha_support_score = pratyantardasha_priority_score
+        marriage_allowed = (
+            mahadasha_allows_marriage and antardasha_allows_marriage
+        )
+        if not mahadasha_allows_marriage:
+            marriage_gate_status = (
+                f"Blocked: MD below {DASHA_MARRIAGE_PERMISSION_MIN_SCORE}-point threshold"
+            )
+        elif not antardasha_allows_marriage:
+            marriage_gate_status = (
+                f"Blocked: AD below {DASHA_MARRIAGE_PERMISSION_MIN_SCORE}-point threshold"
+            )
+        else:
+            marriage_gate_status = "Eligible: MD and AD permit; PD refines timing"
+
         dasha_activation_score = (
             d1_dasha_score + d9_score
             + d1_nakshatra_score + d9_nakshatra_score
@@ -1847,6 +1872,11 @@ def score_vimshottari_periods(
             "mahadasha_priority_score": mahadasha_priority_score,
             "antardasha_priority_score": antardasha_priority_score,
             "pratyantardasha_priority_score": pratyantardasha_priority_score,
+            "mahadasha_allows_marriage": mahadasha_allows_marriage,
+            "antardasha_allows_marriage": antardasha_allows_marriage,
+            "pratyantardasha_support_score": pratyantardasha_support_score,
+            "marriage_allowed": marriage_allowed,
+            "marriage_gate_status": marriage_gate_status,
             "dasha_activation_score": dasha_activation_score,
             "total_score": dasha_activation_score,
             "transit_signs": {},
@@ -1854,9 +1884,10 @@ def score_vimshottari_periods(
             "dasha_level_scores": level_results,
         })
 
-    # Strict hierarchy: MD first, AD only breaks an MD tie, and PD only
-    # breaks a tie at both higher levels. Aggregate total is reference only.
+    # Only periods passing both MD and AD permission gates are eligible.
+    # Among eligible periods, rank MD first, then AD, then PD.
     scored_periods.sort(key=lambda item: (
+        not item["marriage_allowed"],
         -item["mahadasha_priority_score"],
         -item["antardasha_priority_score"],
         -item["pratyantardasha_priority_score"],
@@ -1878,7 +1909,15 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         return planet_codes.get(str(name), str(name)[:2])
 
     dasha_lines = []
-    for rank, item in enumerate(dasha_periods, start=1):
+    eligible_rank = 0
+    blocked_rank = 0
+    for item in dasha_periods:
+        if item.get("marriage_allowed"):
+            eligible_rank += 1
+            period_code = f"D{eligible_rank}"
+        else:
+            blocked_rank += 1
+            period_code = f"X{blocked_rank}"
         active = []
         for level in item.get("dasha_level_scores", []):
             nak_name = str(level.get("natal_nakshatra") or "?")
@@ -1917,8 +1956,9 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
             item.get("moon_bonus", 0),
         )
         dasha_lines.append(
-            f"D{rank}|{item['start_date']:%Y%m%d}-{item['end_date']:%Y%m%d}|"
+            f"{period_code}|{item['start_date']:%Y%m%d}-{item['end_date']:%Y%m%d}|"
             f"{pcode(item.get('mahadasha'))}/{pcode(item.get('antardasha'))}/{pcode(item.get('pratyantardasha'))}|"
+            f"G:{'Y' if item.get('marriage_allowed') else 'N'}|"
             f"{','.join(map(str, score_tuple))}|PRI:{','.join(map(str, priority_tuple))}|"
             f"L:{';'.join(active)}|NK:{';'.join(nak_lords)}"
         )
@@ -1965,12 +2005,14 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         "You are given TWO INDEPENDENT analyses: a Dasha dataset and a Saturn/Jupiter transit dataset.",
         "They were scored independently. Do NOT merge their scores, do NOT create a combined ranking,",
         "and do NOT use either method as a tie-breaker for the other.",
-        "Dasha ranking is hierarchical, not by aggregate total: PRI fields are Mahadasha, Antardasha, Pratyantardasha priority scores in that order.",
-        "Compare Mahadasha priority score first. Only if equal compare Antardasha; only if both equal compare Pratyantardasha; only if all three tie use earlier start date.",
-        "A higher Mahadasha score must always outrank any period with a lower Mahadasha score, regardless of its Antardasha, Pratyantardasha or aggregate total.",
-        "A higher Antardasha score breaks ties only between periods with equal Mahadasha score. Pratyantardasha breaks ties only after both higher levels are equal.",
-        "The aggregate score tuple is reference information only and MUST NOT override this hierarchy.",
-        "Analyse and rank the Dasha periods using this strict MD > AD > PD priority.",
+        f"Dasha permission threshold: each of MD and AD must score at least {DASHA_MARRIAGE_PERMISSION_MIN_SCORE} points.",
+        "D entries are eligible only because BOTH the Mahadasha and Antardasha pass the permission threshold. X entries are blocked.",
+        "If the Mahadasha score is below threshold, the entire MD period is not marriage-permissive, regardless of AD or PD scores.",
+        "If the Mahadasha passes but the Antardasha is below threshold, that MD/AD period is not marriage-permissive, regardless of PD score.",
+        "A strong Pratyantardasha can NEVER create a marriage result when either MD or AD fails its permission gate.",
+        "Only after both MD and AD pass, use PD as the final level to refine or strengthen the timing.",
+        "Within eligible D entries, rank Mahadasha priority score first, Antardasha second, Pratyantardasha third, then earlier start date. Aggregate total cannot override this hierarchy.",
+        "Never choose an X entry as a marriage date window. If there are no D entries, the Dasha-based window must be Not identified.",
         "Transit score is the raw daily total of Saturn/Jupiter points for that window; it is NOT accumulated across the window duration.",
         "Transit windows are ranked by two criteria: daily Saturn/Jupiter points first (descending), then duration in days (descending).",
         "A window with more daily points ranks above one with fewer points; when point totals tie, the longer window ranks higher.",
@@ -1981,7 +2023,7 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         "Then compare the date ranges qualitatively: identify agreement, overlap, sequence,",
         "and disagreement between the two independent methods. Both methods have equal status",
         "as separate evidence streams; one does not break ties in the other.",
-        "PRI tuple order: Mahadasha priority score, Antardasha priority score, Pratyantardasha priority score. These are the exclusive Dasha ranking keys in hierarchical order.",
+        "PRI tuple order: Mahadasha priority score, Antardasha priority score, Pratyantardasha priority score. D entries pass both MD and AD permission gates; X entries fail at least one gate.",
         "Aggregate score tuple order (display/reference only): total,D1-active,D9-active,D1-Nak-lords,D9-Nak-lords,Venus,Jupiter,Rahu,Moon. Each named Dasha lord earns +1 at its active MD/AD/PD level and is included in that level's priority score.",
         "Dasha active detail: M/A/P means MD/AD/PD; planet codes Su Mo Ma Me Ju Ve Sa Ra Ke.",
         "Active detail format is level+planet@natalNakshatraCode.pada>natalNakshatraLord(D1,D9).",
@@ -1992,12 +2034,12 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         f"D1 Ascendant: {chart['ascendant']['sign']}; D9 Ascendant: {chart['d9_ascendant']['sign']}.",
         "D1 natal placements (planet:sign/whole-sign house): " + d1_placements,
         "D9 natal placements (planet:sign/whole-sign house): " + d9_placements,
-        f"DASHA DATASET: {len(dasha_lines)} periods, already sorted by Mahadasha priority score descending, then Antardasha, then Pratyantardasha, then start date.",
+        f"DASHA DATASET: {eligible_rank} eligible periods (D entries) and {blocked_rank} blocked periods (X entries). Eligible entries are sorted by MD, then AD, then PD score descending, then start date.",
         "\n".join(dasha_lines),
         f"TRANSIT DATASET: {len(transit_lines)} windows, already sorted by transit score descending, date ascending.",
         "\n".join(transit_lines),
         "PREDICTION TASK: Analyse both complete datasets internally, keeping Dasha and transit scoring independent.",
-        "Choose the strongest Dasha date window by copying the dates from the first Dasha entry D1. Do not choose another period because its aggregate total, AD or PD is larger when its MD priority score is lower.",
+        "Choose the strongest Dasha date window by copying the dates from D1, the first eligible D entry. If no D entry exists, output Not identified. Never use an X entry; a high PD score cannot override an MD or AD gate failure.",
         "For the transit-based date window, copy the dates of the pre-ranked first entry T1, ranked by daily points descending and then duration descending.",
         "Then provide an overall date window only when the two methods show a meaningful agreement or sequence. Do not force agreement or invent dates when they conflict.",
         "STRICT OUTPUT FORMAT — output exactly these three lines and nothing else:",
@@ -2955,22 +2997,37 @@ if result:
 
         if active_mode in ("dasha", "both"):
             st.markdown("#### Vimshottari Dasha analysis")
-            st.caption("Dasha priority is hierarchical: Mahadasha score first, then Antardasha, then Pratyantardasha. Aggregate total cannot override a higher-level score. Transit scores are not used here.")
+            st.caption(
+                f"Marriage permission requires MD and AD to each score at least "
+                f"{DASHA_MARRIAGE_PERMISSION_MIN_SCORE} points. PD is checked last and "
+                "cannot override a failed MD or AD. Eligible periods are ranked MD > AD > PD. "
+                "Transit scores are not used here."
+            )
             if not dasha_periods:
                 st.info("No Vimshottari intervals were found in the selected date range.")
             else:
-                best_dasha = dasha_periods[0]
-                dasha_cols = st.columns(2)
-                dasha_cols[0].metric(
-                    "Top Dasha priority (MD / AD / PD)",
-                    f"{best_dasha['mahadasha_priority_score']} / "
-                    f"{best_dasha['antardasha_priority_score']} / "
-                    f"{best_dasha['pratyantardasha_priority_score']}",
+                best_dasha = next(
+                    (period for period in dasha_periods if period.get("marriage_allowed")),
+                    None,
                 )
-                dasha_cols[1].metric(
-                    "Top Dasha period",
-                    f"{best_dasha['start_date']:%d %b %Y} – {best_dasha['end_date']:%d %b %Y}",
-                )
+                if best_dasha:
+                    dasha_cols = st.columns(2)
+                    dasha_cols[0].metric(
+                        "Top Dasha priority (MD / AD / PD)",
+                        f"{best_dasha['mahadasha_priority_score']} / "
+                        f"{best_dasha['antardasha_priority_score']} / "
+                        f"{best_dasha['pratyantardasha_priority_score']}",
+                    )
+                    dasha_cols[1].metric(
+                        "Top eligible Dasha period",
+                        f"{best_dasha['start_date']:%d %b %Y} – {best_dasha['end_date']:%d %b %Y}",
+                    )
+                else:
+                    st.info(
+                        "No Dasha period passed the marriage-permission gates: both MD and AD "
+                        f"must score at least {DASHA_MARRIAGE_PERMISSION_MIN_SCORE}. "
+                        "A strong Pratyantardasha cannot override either failure."
+                    )
                 dasha_rows = []
                 for rank, period in enumerate(dasha_periods[:40], start=1):
                     active_text = " | ".join(
@@ -3002,6 +3059,10 @@ if result:
                         "Mahadasha priority": period["mahadasha_priority_score"],
                         "Antardasha priority": period["antardasha_priority_score"],
                         "Pratyantardasha priority": period["pratyantardasha_priority_score"],
+                        "MD permits marriage": period["mahadasha_allows_marriage"],
+                        "AD permits marriage": period["antardasha_allows_marriage"],
+                        "PD support points": period["pratyantardasha_support_score"],
+                        "Marriage gate": period["marriage_gate_status"],
                         "Dasha total (reference)": period["dasha_activation_score"],
                         "Active lords": active_text,
                         "Nakshatra-lord links": nak_links,
@@ -3117,7 +3178,7 @@ if result:
 - If that Nakshatra lord is already the active MD, AD or PD lord, it is not double-counted; its existing active-Dasha score is shown instead.
 - Repeated references to the same Nakshatra lord within one period are grouped and scored once; that score is assigned to the highest-priority source level (MD before AD before PD).
 
-**Dasha hierarchy:** each level's priority score includes its D1/D9 links, bonuses and any separately-counted Nakshatra-lord link attributed to it. Periods are ranked lexicographically: Mahadasha score first; Antardasha breaks a Mahadasha tie; Pratyantardasha breaks a tie at both higher levels; start date breaks a complete tie. Aggregate total is displayed for reference only and cannot override the MD > AD > PD hierarchy.
+**Dasha permission hierarchy:** the Mahadasha lord must first score at least 2 points. The Antardasha lord must independently reach the same threshold. If either fails, the period is blocked; a high Pratyantardasha score cannot create a marriage result. Only after both MD and AD pass is the Pratyantardasha used to refine timing. Among eligible periods, scores are ranked MD first, then AD, then PD; start date breaks a complete tie. Aggregate total is reference only.
 
 **The two methods are scored and ranked independently.** Transit windows rank by daily Saturn/Jupiter points descending, then duration descending, with earlier start date as the final tie-breaker. Dasha ranking uses D1/D9 links for active MD/AD/PD lords, natal Nakshatra-lord links and Venus/Jupiter/Rahu/Moon Dasha bonuses, prioritised MD > AD > PD. When both methods are selected, Groq reviews the two separate datasets, compares their timing qualitatively, and provides independent findings plus an overall synthesis. No cross-method score or tie-breaker is used.
 """)
