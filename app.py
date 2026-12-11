@@ -758,16 +758,25 @@ def _parse_birth_details_locally(raw_text):
 
 
 def parse_birth_details_text(raw_text):
-    """Parse pasted birth details locally first, using Groq only when needed."""
+    """Parse pasted birth details locally first, using Groq when fields are missing."""
+    local_result = None
     try:
-        return _parse_birth_details_locally(raw_text)
-    except ValueError as local_error:
-        api_key = get_ai_api_key("GROQ_API_KEY")
-        if not api_key:
-            raise RuntimeError(
-                f"{local_error} Add GROQ_API_KEY in Streamlit Secrets for free-form "
-                "text, or paste labelled fields: Name, DOB, Time of birth and Place of birth."
-            ) from local_error
+        local_result = _parse_birth_details_locally(raw_text)
+        if local_result.get("name"):
+            return local_result
+        local_error = ValueError("The birth name was not confidently identified in the pasted text.")
+    except ValueError as exc:
+        local_error = exc
+
+    api_key = get_ai_api_key("GROQ_API_KEY")
+    if not api_key:
+        if local_result is not None:
+            # Keep the usable date/time/place extraction when AI is unavailable.
+            return local_result
+        raise RuntimeError(
+            f"{local_error} Add GROQ_API_KEY in Streamlit Secrets for free-form "
+            "text, or paste labelled fields: Name, DOB, Time of birth and Place of birth."
+        ) from local_error
 
     prompt = "\n".join([
         "Extract birth details from the text below for a Vedic astrology chart calculator.",
@@ -2304,7 +2313,7 @@ with paste_col:
         disabled=not pasted_birth_text.strip(),
     )
 with paste_hint_col:
-    st.caption("Clear labelled fields work without AI. Groq is used only when local extraction cannot identify all required fields.")
+    st.caption("AstroDecoder fills labelled fields locally. If it cannot identify the person's name, Groq is used to extract it from the pasted text when configured.")
 
 if parse_and_calculate:
     try:
