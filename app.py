@@ -655,6 +655,47 @@ def _parse_birth_time_value(value):
     raise ValueError(f"Could not understand birth time: {value}")
 
 
+def _extract_birth_name(raw_text):
+    """Extract an explicitly labelled name or a clear name heading from pasted text."""
+    text = str(raw_text or "").strip()
+    if not text:
+        return ""
+
+    labelled = re.search(
+        r"(?im)^\s*(?:full\s+name|birth\s+name|person(?:\s+name)?|"
+        r"native(?:\s+name)?|subject|name)\s*[:=\-]\s*(.*?)\s*$",
+        text,
+    )
+    if labelled and labelled.group(1).strip():
+        return labelled.group(1).strip().strip("\"'")
+
+    heading_patterns = (
+        r"(?i)^\s*(?:horoscope|birth\s+chart|kundli|kundali|chart)\s+(?:of|for)\s+(.+?)\s*$",
+        r"(?i)^\s*(?:birth\s+details|personal\s+details)\s+(?:of|for)\s+(.+?)\s*$",
+        r"^\s*([A-Z][A-Za-z.'’-]+(?:\s+[A-Z][A-Za-z.'’-]+){1,4})(?:\s+(?:was born|is born|born)\b.*)?\s*$",
+    )
+    generic_headings = {
+        "birth details", "personal details", "birth chart", "kundli details",
+        "kundali details", "horoscope details", "birth information",
+    }
+    for line in text.splitlines()[:4]:
+        candidate = line.strip().lstrip("#>* ").strip()
+        if not candidate or candidate.lower().rstrip(":") in generic_headings:
+            continue
+        if re.match(
+            r"(?i)^(?:date|dob|time|place|birthplace|born|latitude|longitude|timezone)\b",
+            candidate,
+        ):
+            continue
+        for pattern in heading_patterns:
+            match = re.match(pattern, candidate)
+            if match:
+                name = match.group(1).strip().strip("\"'").rstrip(".,;")
+                if name and not re.search(r"\d", name):
+                    return name
+    return ""
+
+
 def _parse_birth_details_locally(raw_text):
     """Parse clearly labelled fields without sending the text to an AI provider."""
     text = str(raw_text or "").strip()
@@ -668,7 +709,7 @@ def _parse_birth_details_locally(raw_text):
         )
         return match.group(1).strip() if match else ""
 
-    name = field(["name", "person", "native"])
+    name = _extract_birth_name(text)
     date_value = field(["date\s+of\s+birth", "birth\s+date", "dob", "date"])
     time_value = field(["time\s+of\s+birth", "birth\s+time", "time"])
     place = field(["place\s+of\s+birth", "birthplace", "birth\s+place", "place", "location", "city"])
@@ -750,7 +791,7 @@ def parse_birth_details_text(raw_text):
         raise RuntimeError("Groq returned invalid birth-detail JSON. Try labelled fields.") from exc
 
     try:
-        name = str(data.get("name") or "").strip()
+        name = str(data.get("name") or "").strip() or _extract_birth_name(raw_text)
         birth_date = _parse_birth_date_value(data.get("birth_date"))
         birth_time = _parse_birth_time_value(data.get("birth_time"))
         place = str(data.get("place") or "").strip()
@@ -2268,6 +2309,14 @@ with paste_hint_col:
 if parse_and_calculate:
     try:
         parsed_birth = parse_birth_details_text(pasted_birth_text)
+        # Populate the form fields as soon as extraction succeeds, even if the
+        # subsequent worldwide birthplace lookup needs correction.
+        extracted_name = str(parsed_birth.get("name") or "").strip()
+        if extracted_name:
+            st.session_state["person_name_input"] = extracted_name
+        st.session_state["birth_date_input"] = parsed_birth["birth_date"]
+        st.session_state["birth_time_input"] = parsed_birth["birth_time"]
+
         geoapify_key_for_paste = get_geoapify_api_key()
         if not geoapify_key_for_paste:
             raise RuntimeError(
@@ -2291,9 +2340,6 @@ if parse_and_calculate:
             )
         ZoneInfo(timezone_value)
 
-        st.session_state["person_name_input"] = parsed_birth["name"]
-        st.session_state["birth_date_input"] = parsed_birth["birth_date"]
-        st.session_state["birth_time_input"] = parsed_birth["birth_time"]
         st.session_state["birthplace_query"] = selected_match["label"]
         st.session_state["selected_birthplace"] = selected_match["label"]
         st.session_state["birthplace_choice"] = None
