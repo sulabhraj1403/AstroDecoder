@@ -447,6 +447,95 @@ def get_ai_api_key(secret_name):
         key = ""
     return str(key or os.getenv(secret_name, "")).strip()
 
+def call_grok_marriage_analysis(api_key, prompt):
+    """Send the complete marriage-timing dataset to xAI Grok via Responses API."""
+    model = str(os.getenv("XAI_MODEL", "grok-4.7") or "grok-4.7").strip()
+    payload = {
+        "model": model,
+        "input": [
+            {
+                "role": "system",
+                "content": (
+                    "You are a rigorous Vedic astrology timing analyst. "
+                    "Analyse only the calculated chart and period data supplied by AstroDecoder. "
+                    "Do not recalculate planetary positions or invent dates, scores, or missing periods."
+                ),
+            },
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.2,
+        "max_output_tokens": 5200,
+        "store": False,
+    }
+    request = Request(
+        "https://api.x.ai/v1/responses",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "AstroDecoder/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=180) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:1200]
+        try:
+            parsed = json.loads(detail)
+            error = parsed.get("error", {})
+            if isinstance(error, dict):
+                detail = error.get("message") or error.get("type") or detail
+        except (json.JSONDecodeError, TypeError):
+            pass
+        raise RuntimeError(f"xAI Grok API HTTP {exc.code}: {detail}") from exc
+    except (URLError, TimeoutError) as exc:
+        raise RuntimeError(f"Could not connect to xAI Grok: {exc}") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise RuntimeError(f"xAI Grok returned unreadable JSON: {exc}") from exc
+
+    if not isinstance(data, dict):
+        raise RuntimeError("xAI Grok returned an unexpected response format.")
+    api_error = data.get("error")
+    if api_error:
+        if isinstance(api_error, dict):
+            detail = api_error.get("message") or str(api_error)
+        else:
+            detail = str(api_error)
+        raise RuntimeError(f"xAI Grok API error: {detail}")
+
+    output_text = data.get("output_text")
+    chunks = [str(output_text)] if output_text else []
+    if not chunks:
+        for item in data.get("output", []) or []:
+            if not isinstance(item, dict):
+                continue
+            for part in item.get("content", []) or []:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") in {"output_text", "text"} and part.get("text"):
+                    chunks.append(str(part["text"]))
+    answer = "\n\n".join(chunks).strip()
+
+    status = str(data.get("status") or "")
+    if status and status != "completed":
+        details = data.get("incomplete_details") or {}
+        raise RuntimeError(
+            f"xAI Grok did not complete the analysis (status: {status}; "
+            f"details: {details or 'not supplied'}). Try a shorter forecast range."
+        )
+    if not answer:
+        usage = data.get("usage") or {}
+        raise RuntimeError(
+            "xAI Grok returned no readable analysis text "
+            f"(model: {data.get('model', model)}; status: {status or 'unknown'}; "
+            f"usage: {usage})."
+        )
+    return answer
+
+
 
 PARASHARI_SIGNIFICATIONS = {
     "Sun": "soul, vitality, authority, father, government, status, confidence",
@@ -1928,174 +2017,399 @@ def score_vimshottari_periods(
 
 
 def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start_date, end_date):
-    """Build a compact prompt with separate Dasha and transit datasets."""
-    planet_codes = {
-        "Sun": "Su", "Moon": "Mo", "Mars": "Ma", "Mercury": "Me",
-        "Jupiter": "Ju", "Venus": "Ve", "Saturn": "Sa",
-        "Rahu": "Ra", "Rahu (Mean)": "Ra", "Ketu": "Ke",
-    }
+    """Build a chronological, gap-aware prompt from the complete independent datasets."""
 
-    def pcode(name):
-        return planet_codes.get(str(name), str(name)[:2])
+    def clean(value):
+        return str(value if value is not None else "?").replace("|", "/").replace("\n", " ").strip()
 
+    def dt_start(item):
+        value = item.get("start_datetime")
+        if isinstance(value, datetime):
+            return value
+        value = item.get("start_date")
+        if isinstance(value, datetime):
+            return value
+        if isinstance(value, date):
+            return datetime.combine(value, time.min)
+        return datetime.min
+
+    def dt_end(item):
+        value = item.get("end_datetime")
+        if isinstance(value, datetime):
+            return value
+        value = item.get("end_date")
+        if isinstance(value, datetime):
+            return value
+        if isinstance(value, date):
+            return datetime.combine(value, time.max)
+        return datetime.min
+
+    def date_span(item):
+        return f"{dt_start(item):%d %b %Y} to {dt_end(item):%d %b %Y}"
+
+    def short_list(values):
+        return "; ".join(clean(value) for value in (values or [])) or "none"
+
+    # Keep the original scoring rank visible, but present every row chronologically.
+    original_dasha_rank = {id(item): rank for rank, item in enumerate(dasha_periods, start=1)}
+    chronological_dasha = sorted(dasha_periods, key=dt_start)
+    dasha_ids = {}
     dasha_lines = []
-    eligible_rank = 0
-    blocked_rank = 0
-    for item in dasha_periods:
-        if item.get("marriage_allowed"):
-            eligible_rank += 1
-            period_code = f"D{eligible_rank}"
+    eligible_count = 0
+    blocked_count = 0
+
+    for item in chronological_dasha:
+        eligible = bool(item.get("marriage_allowed"))
+        if eligible:
+            eligible_count += 1
+            code = f"D{eligible_count:03d}"
         else:
-            blocked_rank += 1
-            period_code = f"X{blocked_rank}"
-        active = []
-        for level in item.get("dasha_level_scores", []):
-            nak_name = str(level.get("natal_nakshatra") or "?")
-            try:
-                nak_code = f"N{NAKSHATRAS.index(nak_name) + 1:02d}"
-            except (ValueError, NameError):
-                nak_code = nak_name[:3]
-            active.append(
-                f"{str(level.get('level', '?'))[:1]}{pcode(level.get('lord'))}"
-                f"@{nak_code}.{level.get('natal_nakshatra_pada') or 0}>{pcode(level.get('natal_nakshatra_lord'))}"
-                f"({level.get('d1_score', 0)},{level.get('d9_score', 0)})"
+            blocked_count += 1
+            code = f"X{blocked_count:03d}"
+        dasha_ids[id(item)] = code
+
+        level_details = []
+        for level in item.get("dasha_level_scores", []) or []:
+            natal_nak = level.get("natal_nakshatra", "?")
+            natal_pada = level.get("natal_nakshatra_pada", "?")
+            nak_lord = level.get("natal_nakshatra_lord", "?")
+            level_details.append(
+                f"{clean(level.get('level'))} {clean(level.get('lord'))}"
+                f"[D1={level.get('d1_score', 0)}:{short_list(level.get('d1_details'))};"
+                f"D9={level.get('d9_score', 0)}:{short_list(level.get('d9_details'))};"
+                f"natalNak={clean(natal_nak)} pada={clean(natal_pada)} lord={clean(nak_lord)}]"
             )
 
-        nak_lords = []
-        for nk in item.get("nakshatra_lord_results", []):
-            marker = "*" if nk.get("active_as") else ""
-            nak_lords.append(
-                f"{pcode(nk.get('nakshatra_lord'))}{marker}"
-                f"({nk.get('d1_score', 0)},{nk.get('d9_score', 0)})"
+        nak_details = []
+        for nk in item.get("nakshatra_lord_results", []) or []:
+            nak_details.append(
+                f"{clean(nk.get('nakshatra_lord'))}"
+                f"[sources={short_list(nk.get('sources'))};"
+                f"nakshatras={short_list(nk.get('nakshatras'))};"
+                f"D1={nk.get('d1_score', 0)};D9={nk.get('d9_score', 0)};"
+                f"alreadyActive={bool(nk.get('active_as'))};"
+                f"activeAs={short_list(nk.get('active_as'))}]"
             )
 
-        priority_tuple = (
-            item.get("mahadasha_priority_score", 0),
-            item.get("antardasha_priority_score", 0),
-            item.get("pratyantardasha_priority_score", 0),
+        priority = (
+            f"MD={item.get('mahadasha_priority_score', 0)},"
+            f"AD={item.get('antardasha_priority_score', 0)},"
+            f"PD={item.get('pratyantardasha_priority_score', 0)}"
         )
-        score_tuple = (
-            item.get("dasha_activation_score", 0),
-            item.get("d1_dasha_score", 0),
-            item.get("d9_score", 0),
-            item.get("d1_nakshatra_score", 0),
-            item.get("d9_nakshatra_score", 0),
-            item.get("venus_bonus", 0),
-            item.get("jupiter_bonus", 0),
-            item.get("rahu_bonus", 0),
-            item.get("moon_bonus", 0),
+        component_scores = (
+            f"D1active={item.get('d1_dasha_score', 0)},"
+            f"D9active={item.get('d9_score', 0)},"
+            f"D1Nak={item.get('d1_nakshatra_score', 0)},"
+            f"D9Nak={item.get('d9_nakshatra_score', 0)},"
+            f"Venus={item.get('venus_bonus', 0)},"
+            f"Jupiter={item.get('jupiter_bonus', 0)},"
+            f"Rahu={item.get('rahu_bonus', 0)},"
+            f"Moon={item.get('moon_bonus', 0)},"
+            f"referenceTotal={item.get('dasha_activation_score', 0)}"
         )
         dasha_lines.append(
-            f"{period_code}|{item['start_date']:%Y%m%d}-{item['end_date']:%Y%m%d}|"
-            f"{pcode(item.get('mahadasha'))}/{pcode(item.get('antardasha'))}/{pcode(item.get('pratyantardasha'))}|"
-            f"G:{'Y' if item.get('marriage_allowed') else 'N'}|"
-            f"{','.join(map(str, score_tuple))}|PRI:{','.join(map(str, priority_tuple))}|"
-            f"L:{';'.join(active)}|NK:{';'.join(nak_lords)}"
+            f"{code}|originalRank={original_dasha_rank[id(item)]}|"
+            f"dates={date_span(item)}|"
+            f"MD/AD/PD={clean(item.get('mahadasha'))}/{clean(item.get('antardasha'))}/{clean(item.get('pratyantardasha'))}|"
+            f"gate={'ELIGIBLE' if eligible else 'BLOCKED'}|"
+            f"gateReason={clean(item.get('marriage_gate_status'))}|"
+            f"permissionMD={bool(item.get('mahadasha_allows_marriage'))}|"
+            f"permissionAD={bool(item.get('antardasha_allows_marriage'))}|"
+            f"priority[{priority}]|scores[{component_scores}]|"
+            f"lords[{'; '.join(level_details) or 'not supplied'}]|"
+            f"nakshatraLinks[{'; '.join(nak_details) or 'none'}]"
         )
 
+    # Group consecutive eligible Dasha rows into episodes. Blocked rows split episodes
+    # and are retained separately so Grok can assess the actual gaps.
+    eligible_episodes = []
+    current_episode = []
+
+    def finish_episode():
+        if current_episode:
+            eligible_episodes.append(list(current_episode))
+            current_episode.clear()
+
+    for item in chronological_dasha:
+        if not item.get("marriage_allowed"):
+            finish_episode()
+            continue
+        if current_episode and (
+            dt_start(item) - dt_end(current_episode[-1])
+        ).total_seconds() > 2:
+            finish_episode()
+        current_episode.append(item)
+    finish_episode()
+
+    episode_lines = []
+    episode_records = []
+    for index, episode in enumerate(eligible_episodes, start=1):
+        episode_id = f"E{index:03d}"
+        start_dt = dt_start(episode[0])
+        end_dt = dt_end(episode[-1])
+        md_lords = list(dict.fromkeys(clean(p.get("mahadasha")) for p in episode))
+        ad_lords = list(dict.fromkeys(clean(p.get("antardasha")) for p in episode))
+        ids = [dasha_ids[id(p)] for p in episode]
+        episode_records.append({
+            "id": episode_id,
+            "start": start_dt.date(),
+            "end": end_dt.date(),
+            "periods": episode,
+            "dasha_ids": ids,
+        })
+        episode_lines.append(
+            f"{episode_id}|{start_dt:%d %b %Y} to {end_dt:%d %b %Y}|"
+            f"eligibleRows={len(episode)}|DashaRows={','.join(ids)}|"
+            f"MDlords={','.join(md_lords)}|ADlords={','.join(ad_lords)}"
+        )
+
+    gap_lines = []
+    for previous, following in zip(episode_records, episode_records[1:]):
+        gap_days = max(0, (following["start"] - previous["end"]).days - 1)
+        blocked = [
+            item for item in chronological_dasha
+            if not item.get("marriage_allowed")
+            and dt_start(item).date() <= following["start"]
+            and dt_end(item).date() >= previous["end"]
+        ]
+        blocker_text = "; ".join(
+            f"{dasha_ids[id(item)]}:{clean(item.get('mahadasha'))}/"
+            f"{clean(item.get('antardasha'))} ({clean(item.get('marriage_gate_status'))})"
+            for item in blocked
+        ) or "No blocked Dasha row was found inside this date gap."
+        gap_lines.append(
+            f"{previous['id']} to {following['id']}|gapDays={gap_days}|"
+            f"from={previous['end']:%d %b %Y}|to={following['start']:%d %b %Y}|"
+            f"blockedEvidence={blocker_text}"
+        )
+
+    # Transit rows are also chronological, while retaining their original score rank.
+    original_transit_rank = {id(item): rank for rank, item in enumerate(transit_windows, start=1)}
+    chronological_transits = sorted(transit_windows, key=lambda item: item.get("start_date", date.min))
+    transit_ids = {}
     transit_lines = []
-    for rank, item in enumerate(transit_windows, start=1):
+    for index, item in enumerate(chronological_transits, start=1):
+        code = f"T{index:03d}"
+        transit_ids[id(item)] = code
         hits = []
-        for activation in item.get("activations", []):
-            target = str(activation.get("target") or "")
-            if target.startswith("1st house"):
-                target_code = "H1"
-            elif target.startswith("7th house"):
-                target_code = "H7"
-            elif target.startswith("1st lord"):
-                target_code = "L1"
-            elif target.startswith("7th lord"):
-                target_code = "L7"
-            elif target == "natal Venus":
-                target_code = "NVe"
-            elif target == "natal Jupiter":
-                target_code = "NJu"
-            elif target == "natal Mars":
-                target_code = "NMa"
-            else:
-                target_code = target[:3]
-            transit_planet = "S" if activation.get("planet") == "Saturn" else "J"
-            method = "O" if activation.get("method") == "over" else "A"
-            hits.append(f"{transit_planet}{target_code}{method}+{activation.get('points', 0)}")
-
+        for activation in item.get("activations", []) or []:
+            hits.append(
+                f"{clean(activation.get('planet'))} {clean(activation.get('method'))} "
+                f"{clean(activation.get('target'))} (+{activation.get('points', 0)}; "
+                f"targetSign={clean(activation.get('target_sign'))})"
+            )
+        transit_start = item.get("start_date", date.min)
+        transit_end = item.get("end_date", date.min)
+        duration = (transit_end - transit_start).days + 1 if isinstance(transit_start, date) else 0
         signs = item.get("transit_signs", {}) or {}
+        retro = item.get("retrograde_at_start", {}) or {}
         transit_lines.append(
-            f"T{rank}|{item['start_date']:%Y%m%d}-{item['end_date']:%Y%m%d}|"
-            f"S{item.get('score', 0)}|Sa:{str(signs.get('Saturn', '?'))[:3]}|"
-            f"Ju:{str(signs.get('Jupiter', '?'))[:3]}|{';'.join(hits) or '-'}"
+            f"{code}|originalScoreRank={original_transit_rank[id(item)]}|"
+            f"dates={transit_start:%d %b %Y} to {transit_end:%d %b %Y}|"
+            f"days={duration}|uniqueConfigScore={item.get('score', 0)}|"
+            f"SaturnSign={clean(signs.get('Saturn'))}|"
+            f"JupiterSign={clean(signs.get('Jupiter'))}|"
+            f"retrogradeAtStart={clean(retro)}|"
+            f"activations[{'; '.join(hits) or 'none'}]"
         )
 
-    nakshatra_legend = ",".join(
-        f"N{i + 1:02d}={name}" for i, name in enumerate(NAKSHATRAS)
-    )
-    d1_placements = ";".join(
-        f"{pcode(planet)}:{str(data.get('sign', '?'))[:3]}H{data.get('house', '?')}"
-        for planet, data in chart["positions"].items()
-    )
-    d9_placements = ";".join(
-        f"{pcode(planet)}:{str(data.get('sign', '?'))[:3]}H{data.get('house', '?')}"
-        for planet, data in chart["d9_positions"].items()
-    )
+    # Explicitly map exact cross-method overlaps and near misses for Grok to evaluate.
+    convergence_lines = []
+    for episode in episode_records:
+        intersections = []
+        near_matches = []
+        for transit in chronological_transits:
+            t_start = transit.get("start_date", date.min)
+            t_end = transit.get("end_date", date.min)
+            overlap_start = max(episode["start"], t_start)
+            overlap_end = min(episode["end"], t_end)
+            if overlap_start <= overlap_end:
+                overlap_days = (overlap_end - overlap_start).days + 1
+                intersections.append(
+                    f"{transit_ids[id(transit)]} overlaps {episode['id']} "
+                    f"{overlap_start:%d %b %Y} to {overlap_end:%d %b %Y} "
+                    f"({overlap_days} days)"
+                )
+            else:
+                if t_start > episode["end"]:
+                    gap = (t_start - episode["end"]).days - 1
+                    direction = "after"
+                else:
+                    gap = (episode["start"] - t_end).days - 1
+                    direction = "before"
+                near_matches.append((max(0, gap), transit_ids[id(transit)], direction, t_start, t_end))
+        if intersections:
+            convergence_lines.append(f"{episode['id']}|EXACT_OVERLAPS: " + "; ".join(intersections))
+        elif near_matches:
+            near_matches.sort(key=lambda value: value[0])
+            nearest = near_matches[:3]
+            convergence_lines.append(
+                f"{episode['id']}|NO_EXACT_TRANSIT_OVERLAP|nearest="
+                + "; ".join(
+                    f"{code} {direction} by {gap} days "
+                    f"({t_start:%d %b %Y} to {t_end:%d %b %Y})"
+                    for gap, code, direction, t_start, t_end in nearest
+                )
+            )
+        else:
+            convergence_lines.append(f"{episode['id']}|No transit windows available for comparison.")
+
+    # Summarise repeated signatures across genuinely separate windows/episodes.
+    transit_recurrence = {}
+    for transit in chronological_transits:
+        code = transit_ids[id(transit)]
+        for activation in transit.get("activations", []) or []:
+            key = (
+                clean(activation.get("planet")),
+                clean(activation.get("target")),
+                clean(activation.get("method")),
+            )
+            transit_recurrence.setdefault(key, []).append(
+                f"{code}({transit.get('start_date')} to {transit.get('end_date')})"
+            )
+    recurring_transit_lines = []
+    for (planet, target, method), occurrences in sorted(transit_recurrence.items()):
+        if len(occurrences) >= 2:
+            recurring_transit_lines.append(
+                f"{planet}->{target} by {method}: " + "; ".join(occurrences)
+            )
+
+    dasha_recurrence = {}
+    nakshatra_recurrence = {}
+    link_recurrence = {}
+    for episode in episode_records:
+        for item in episode["periods"]:
+            for role, field in (
+                ("MD", "mahadasha"),
+                ("AD", "antardasha"),
+            ):
+                lord = clean(item.get(field))
+                dasha_recurrence.setdefault((role, lord), set()).add(episode["id"])
+            for level in item.get("dasha_level_scores", []) or []:
+                nak_lord = clean(level.get("natal_nakshatra_lord"))
+                if nak_lord != "?":
+                    nakshatra_recurrence.setdefault(nak_lord, set()).add(episode["id"])
+                for family, detail_field in (("D1", "d1_details"), ("D9", "d9_details")):
+                    for detail in level.get(detail_field, []) or []:
+                        key = (family, clean(detail))
+                        link_recurrence.setdefault(key, set()).add(episode["id"])
+
+    recurring_dasha_lines = []
+    for (role, lord), episode_ids in sorted(dasha_recurrence.items()):
+        if len(episode_ids) >= 2:
+            recurring_dasha_lines.append(
+                f"{role} lord {lord}: separate eligible episodes {','.join(sorted(episode_ids))}"
+            )
+    for lord, episode_ids in sorted(nakshatra_recurrence.items()):
+        if len(episode_ids) >= 2:
+            recurring_dasha_lines.append(
+                f"Natal Nakshatra lord {lord}: separate eligible episodes {','.join(sorted(episode_ids))}"
+            )
+    for (family, detail), episode_ids in sorted(link_recurrence.items()):
+        if len(episode_ids) >= 2:
+            recurring_dasha_lines.append(
+                f"Repeated {family} link '{detail}': separate eligible episodes {','.join(sorted(episode_ids))}"
+            )
+
+    def placement_text(positions):
+        lines = []
+        for planet, data in positions.items():
+            retro = data.get("retrograde", "?")
+            lines.append(
+                f"{planet}={data.get('sign', '?')} house {data.get('house', '?')} "
+                f"degree {data.get('degree', '?')} retrograde={retro}"
+            )
+        return "; ".join(lines)
+
+    asc_sign_index = int(chart["ascendant"]["sign_index"])
+    seventh_sign_index = (asc_sign_index + 6) % 12
+    first_lord = SIGN_LORDS[RASHIS[asc_sign_index]]
+    seventh_lord = SIGN_LORDS[RASHIS[seventh_sign_index]]
+    moon_nakshatra, moon_pada = nakshatra_pada(chart["positions"]["Moon"]["longitude"])
+    moon_nakshatra_lord = VIMSHOTTARI_SEQUENCE[NAKSHATRAS.index(moon_nakshatra) % 9]
+
     prompt = "\n".join([
-        "AstroDecoder Vedic marriage timing analysis. Do not recalculate astronomy or scores.",
-        "You are given TWO INDEPENDENT analyses: a Dasha dataset and a Saturn/Jupiter transit dataset.",
-        "They were scored independently. Do NOT merge their scores, do NOT create a combined ranking,",
-        "and do NOT use either method as a tie-breaker for the other.",
-        f"Dasha permission threshold: each of MD and AD must score at least {DASHA_MARRIAGE_PERMISSION_MIN_SCORE} points.",
-        "D entries are eligible only because BOTH the Mahadasha and Antardasha pass the permission threshold. X entries are blocked.",
-        "If the Mahadasha score is below threshold, the entire MD period is not marriage-permissive, regardless of AD or PD scores.",
-        "If the Mahadasha passes but the Antardasha is below threshold, that MD/AD period is not marriage-permissive, regardless of PD score.",
-        "A strong Pratyantardasha can NEVER create a marriage result when either MD or AD fails its permission gate.",
-        "Only after both MD and AD pass, use PD as the final level to refine or strengthen the timing.",
-        "Within eligible D entries, rank Mahadasha priority score first, Antardasha second, Pratyantardasha third, then earlier start date. Aggregate total cannot override this hierarchy.",
-        "Never choose an X entry as a marriage date window. If there are no D entries, the Dasha-based window must be Not identified.",
-        "Each transit window score counts each active Saturn/Jupiter-to-target relationship once: +2 for occupation or +1 for Parashari aspect.",
-        "Do not multiply points by the number of days in a window. Duration only defines the dates during which that same transit configuration remains active.",
-        "There is no separate duration score or duration-based ranking. Rank transit windows only by total points descending; earlier start date breaks equal-point ties.",
-        "The first transit entry T1 is therefore the highest-ranked transit window. You MUST use T1 as the transit-based window.",
-        "Then compare the date ranges qualitatively: identify agreement, overlap, sequence,",
-        "and disagreement between the two independent methods. Both methods have equal status",
-        "as separate evidence streams; one does not break ties in the other.",
-        "PRI tuple order: Mahadasha priority score, Antardasha priority score, Pratyantardasha priority score. D entries pass both MD and AD permission gates; X entries fail at least one gate.",
-        "Aggregate score tuple order (display/reference only): total,D1-active,D9-active,D1-Nak-lords,D9-Nak-lords,Venus,Jupiter,Rahu,Moon. Each named Dasha lord earns +1 at its active MD/AD/PD level and is included in that level's priority score.",
-        "Dasha active detail: M/A/P means MD/AD/PD; planet codes Su Mo Ma Me Ju Ve Sa Ra Ke.",
-        "Active detail format is level+planet@natalNakshatraCode.pada>natalNakshatraLord(D1,D9).",
-        "NK * means that Nakshatra lord is already active as MD/AD/PD and is not separately counted.",
-        "Transit code: S/J=Saturn/Jupiter; H1/H7=1st/7th house; L1/L7=1st/7th lord; NVe/NJu/NMa=natal Venus/Jupiter/Mars targets for female charts; O=occupies; A=aspects.",
-        "Nakshatra legend: " + nakshatra_legend,
-        f"Selected date range: {start_date.isoformat()} to {end_date.isoformat()}.",
-        f"Chart gender: {chart.get('gender', 'Not specified')}.",
-        "Female charts include natal Venus, Jupiter and Mars as transit targets in addition to the D1 1st/7th houses and their lords.",
-        f"D1 Ascendant: {chart['ascendant']['sign']}; D9 Ascendant: {chart['d9_ascendant']['sign']}.",
-        "D1 natal placements (planet:sign/whole-sign house): " + d1_placements,
-        "D9 natal placements (planet:sign/whole-sign house): " + d9_placements,
-        f"DASHA DATASET: {eligible_rank} eligible periods (D entries) and {blocked_rank} blocked periods (X entries). Eligible entries are sorted by MD, then AD, then PD score descending, then start date.",
-        "\n".join(dasha_lines),
-        f"TRANSIT DATASET: {len(transit_lines)} windows, sorted only by unique-configuration total points descending, then start date.",
-        "\n".join(transit_lines),
-        "PREDICTION TASK: Analyse both complete datasets internally, keeping Dasha and transit scoring independent.",
-        "Choose the strongest Dasha date window by copying the dates from D1, the first eligible D entry. If no D entry exists, output Not identified. Never use an X entry; a high PD score cannot override an MD or AD gate failure.",
-        "For the transit-based date window, copy the dates of the pre-ranked first entry T1, ranked only by its unique-configuration total points.",
-        "Then provide an overall date window only when the two methods show a meaningful agreement or sequence. Do not force agreement or invent dates when they conflict.",
-        "STRICT OUTPUT FORMAT — output exactly these three lines and nothing else:",
-        "Dasha-based window: DD Month YYYY – DD Month YYYY (or Not identified)",
-        "Transit-based window: DD Month YYYY – DD Month YYYY (or Not identified)",
-        "Overall favourable window: DD Month YYYY – DD Month YYYY (or No clear overall window)",
-        "Do not include analysis, reasons, planet names, Dasha details, scores, strength labels, probabilities, caveats, introduction or conclusion.",
-        "Use dates within the selected date range. Never invent or extrapolate dates outside the supplied datasets.",
+        "ASTRODECODER — DETAILED VEDIC MARRIAGE-TIMING SYNTHESIS",
+        "You are analysing a calculated chart and its COMPLETE forward timeline. Your job is to identify the strongest focused marriage-timing window and, where justified, a broader recurring phase that may contain separated sub-windows.",
+        "Do not recalculate astronomy, Dasha boundaries, transit positions, scores, or chart placements. Use the supplied dates and values exactly.",
+        "IMPORTANT: astrology is a traditional interpretive framework, not a scientifically validated way to determine whether or when a person will marry. Present this as an astrological assessment, never a guarantee or statistical probability.",
+        f"Forecast range: {start_date:%d %B %Y} to {end_date:%d %B %Y}.",
+        f"Chart gender used by the calculation: {chart.get('gender', 'Not specified')}.",
+        f"D1 Ascendant: {chart['ascendant']['sign']} ({chart['ascendant'].get('degree', '?')}); D1 7th-house sign: {RASHIS[seventh_sign_index]}; D1 1st lord: {first_lord}; D1 7th lord: {seventh_lord}.",
+        f"D9 Ascendant: {chart['d9_ascendant']['sign']} ({chart['d9_ascendant'].get('degree', '?')}).",
+        f"Natal Moon Nakshatra: {moon_nakshatra}, Pada {moon_pada}; Nakshatra lord: {moon_nakshatra_lord}.",
+        "D1 placements: " + placement_text(chart["positions"]),
+        "D9 placements: " + placement_text(chart["d9_positions"]),
+        "",
+        "SCORING AND PERMISSION RULES — DO NOT OVERRIDE THESE:",
+        f"1. Dasha marriage permission threshold is {DASHA_MARRIAGE_PERMISSION_MIN_SCORE} points independently for both MD and AD.",
+        "2. A D row is eligible only when both its MD and AD pass their own permission gates. An X row is blocked. A high PD score can refine timing only after both MD and AD pass; it can never override a failed MD or AD.",
+        "3. MD is the broad background; AD is the secondary permission layer; PD is the fine timing layer. Assess them in this hierarchy, not by aggregate total.",
+        "4. D1 and D9 activation details are supplied for each running Dasha lord and natal Nakshatra-lord link. Do not count the same link twice if the data marks it already active or not separately counted.",
+        "5. Transit scoring is a separate evidence stream. Each unchanged Saturn/Jupiter-to-target configuration is scored once: +2 occupation or +1 Parashari aspect. Duration does not multiply points.",
+        "6. Do not add Dasha and transit scores together. A transit cannot turn a blocked Dasha period into an eligible Dasha period. Compare timing qualitatively and identify exact overlap or temporal separation.",
+        "7. Original ranks are only the app's method-specific score ordering. They are not probabilities, and you must not simply choose rank 1 while ignoring the chronology or repeated signatures.",
+        "",
+        "HOW TO FIND A WINDOW WHEN THE DATA HAS GAPS:",
+        "A. Read every Dasha row and every transit row, including blocked X rows. The rows below are ordered chronologically; do not ignore lower score ranks.",
+        "B. Treat each E episode as a continuous run of eligible Dasha rows. The supplied gap table identifies blocked or inactive intervals between eligible episodes.",
+        "C. Look for genuine commonality across separated E episodes: the same supportive MD continuing or returning; repeated supportive AD lords; recurring natal Nakshatra lords; repeated D1 7th-house or D9 1st/7th links; and repeated Saturn/Jupiter activations of the same natal marriage factors.",
+        "D. Give more weight to recurring MD/AD permission and repeated D1/D9 marriage links than to a repeated PD lord alone. A planet recurring only at PD level is a weak bridge, not sufficient by itself to merge distant windows.",
+        "E. A BROADER RECURRING PHASE may span from the first to the last supportive sub-window only when the same meaningful upper-level background or several independent signatures recur across the gap. Label it clearly as a recurring phase or opportunity cluster WITH GAPS, not as continuously favourable throughout.",
+        "F. Never hide the gaps. List each favourable sub-window separately, state the exact number of intervening days, identify the blocked MD/AD gate or lack of transit support, and explain whether the recurring pattern is strong enough to group the episodes.",
+        "G. Do not bridge a gap merely because two periods are close in time, share one weak PD lord, or have high unrelated scores. If the MD itself is blocked, treat that as a major break. If MD stays supportive but an AD fails, you may describe a continuing background with intermittent eligible sub-windows, but do not call the entire span marriage-permissive.",
+        "H. Identify exact date overlaps between E episodes and T transit windows. If there is no overlap, state the nearest separation in days and call it near-support, not confirmation.",
+        "I. Choose a focused peak window where eligible Dasha timing and supportive transits overlap or closely reinforce each other. If they do not converge, say so rather than forcing an overall window.",
+        "",
+        "COMPLETE DASHA DATASET:",
+        f"Rows: {len(dasha_lines)} total; {eligible_count} eligible D rows; {blocked_count} blocked X rows.",
+        "Each row includes chronological ID, original score rank, dates, MD/AD/PD, gate status/reason, MD/AD/PD priority scores, component scores, individual D1/D9 links and Nakshatra-lord evidence.",
+        "\n".join(dasha_lines) if dasha_lines else "No Dasha rows supplied.",
+        "",
+        "CONTIGUOUS ELIGIBLE DASHA EPISODES:",
+        "\n".join(episode_lines) if episode_lines else "No eligible Dasha episode was found.",
+        "",
+        "GAPS BETWEEN ELIGIBLE DASHA EPISODES:",
+        "\n".join(gap_lines) if gap_lines else "No gap between separate eligible Dasha episodes.",
+        "",
+        "COMPLETE SATURN/JUPITER TRANSIT DATASET:",
+        f"Rows: {len(transit_lines)} transit configurations. IDs are chronological; originalScoreRank preserves the independent points ranking.",
+        "\n".join(transit_lines) if transit_lines else "No transit window reached the selected minimum score.",
+        "",
+        "EXACT CROSS-METHOD DATE OVERLAPS OR NEAREST SEPARATIONS:",
+        "\n".join(convergence_lines) if convergence_lines else "No eligible Dasha episodes available for cross-method comparison.",
+        "",
+        "RECURRING TRANSIT SIGNATURES ACROSS SEPARATE WINDOWS:",
+        "\n".join(recurring_transit_lines) if recurring_transit_lines else "No repeated Saturn/Jupiter-to-target activation was found across multiple transit windows.",
+        "",
+        "RECURRING DASHA LORDS, NAKSHATRA LORDS AND D1/D9 LINKS ACROSS SEPARATE EPISODES:",
+        "\n".join(recurring_dasha_lines) if recurring_dasha_lines else "No repeated Dasha signature was detected across separate eligible episodes.",
+        "",
+        "REQUIRED ANALYSIS AND OUTPUT:",
+        "1. Start with a direct conclusion: strongest focused window, broader recurring phase if justified, or no coherent overall window.",
+        "2. Give exact dates for the best focused window. Name its supporting Dasha IDs and transit IDs. Distinguish exact overlap from near-support.",
+        "3. If a wider recurring phase is justified, give its umbrella start/end dates, then list every favourable sub-window inside it and every gap between them. Explicitly say which gap days are not being treated as continuously favourable.",
+        "4. Explain the Dasha hierarchy in detail: which MD provides the background, which ADs pass or fail, and which PDs sharpen the timing. Explain why blocked X periods interrupt or weaken the phase.",
+        "5. Explain transit corroboration separately: Saturn/Jupiter, the exact D1 targets activated, whether occupation or aspect was involved, and whether the configuration repeats across gaps.",
+        "6. Identify the recurring common factors that justify grouping separated windows. Cite the supplied D/E/T IDs, dates, lords, Nakshatra links and D1/D9 details rather than making generic statements.",
+        "7. Include a compact chronological table with columns: period/window, dates, Dasha evidence, transit evidence, gap/status, interpretation. Do not omit the gap rows.",
+        "8. End with a practical timing summary distinguishing (a) strongest narrow opportunity, (b) broader recurring phase with gaps, and (c) unsupported periods. If the evidence is weak or contradictory, say so.",
+        "Use clear, detailed English. Be analytical rather than terse. Avoid generic horoscope language, deterministic claims, invented events, remedies, or advice. Do not provide numerical probabilities.",
+        "All dates must fall within the supplied forecast range and must be copied from the supplied rows or exact overlaps. Never extrapolate.",
     ])
 
-    # Keep the complete two-stream dataset inside a conservative on-demand TPM budget.
-    # Never silently truncate either method's rows.
-    max_prompt_chars = 14000
+    # Never silently omit rows. xAI's Responses API can accept a larger detailed prompt;
+    # the guard still prevents unexpectedly huge requests or accidental runaway payloads.
+    max_prompt_chars = 65000
     if len(prompt) > max_prompt_chars:
         raise RuntimeError(
-            f"The separate complete datasets contain {len(dasha_lines)} Dasha periods and "
-            f"{len(transit_lines)} transit windows ({len(prompt):,} prompt characters), above "
-            f"the safe {max_prompt_chars:,}-character budget. No rows were omitted. Narrow "
-            "the selected date range and run the analysis again."
+            f"The complete timeline contains {len(dasha_lines)} Dasha rows, "
+            f"{len(transit_lines)} transit rows and {len(prompt):,} prompt characters, "
+            f"above the {max_prompt_chars:,}-character safety limit. No rows were omitted. "
+            "Choose a shorter forecast range and run the analysis again."
         )
     return prompt
+
 
 def draw_north_indian_chart(positions, ascendant, chart_title="D1\nRASHI"):
     """Draw a North Indian chart with the planet degrees inside each cell."""
@@ -3169,38 +3483,41 @@ if result:
         }, sort_keys=True)
 
         if active_mode == "both":
-            st.markdown("#### Final marriage date windows")
-            st.caption("Groq analyses the two methods separately and displays only the final date ranges.")
+            st.markdown("#### Detailed Grok marriage-window analysis")
+            st.caption(
+                "Grok reviews the full chronological Dasha and transit datasets, detects repeated factors across separated periods, "
+                "and distinguishes a continuous window from a broader recurring phase with gaps."
+            )
             if st.button(
-                "Ask Groq AI to analyse both methods and predict",
+                "Ask Grok to analyse the full marriage timeline",
                 type="primary",
                 use_container_width=True,
-                key="ask_groq_marriage_window",
+                key="ask_grok_marriage_window",
                 disabled=not (dasha_periods or transit_windows),
             ):
-                groq_key = get_ai_api_key("GROQ_API_KEY")
-                if not groq_key:
-                    st.error("Add GROQ_API_KEY in Streamlit Cloud Secrets to use this AI synthesis.")
+                xai_key = get_ai_api_key("XAI_API_KEY")
+                if not xai_key:
+                    st.error("Add XAI_API_KEY in Streamlit Cloud Secrets to use Grok marriage analysis.")
                 else:
                     try:
                         prompt = build_ai_marriage_window_prompt(
                             result, dasha_periods, transit_windows,
                             transit_result["start_date"], transit_result["end_date"],
                         )
-                        with st.spinner("Groq is analysing the independent Dasha and transit datasets..."):
-                            ai_text = _call_openai_compatible_ai("Groq", groq_key, prompt)
+                        with st.spinner("Grok is comparing all Dasha periods, transit windows, recurring factors and gaps..."):
+                            ai_text = call_grok_marriage_analysis(xai_key, prompt)
                         st.session_state["marriage_ai_window_result"] = {
                             "signature": ai_analysis_signature,
                             "text": ai_text,
                         }
                     except RuntimeError as exc:
-                        st.error(f"Groq marriage-window synthesis failed: {exc}")
+                        st.error(f"Grok marriage-window analysis failed: {exc}")
 
             ai_result = st.session_state.get("marriage_ai_window_result")
             if ai_result and ai_result.get("signature") == ai_analysis_signature:
                 st.markdown(ai_result["text"])
         else:
-            st.caption("AI synthesis of both methods is available when both Dasha and transit analysis are selected.")
+            st.caption("Detailed Grok marriage-window synthesis is available when both Dasha and transit analysis are selected.")
 
         with st.expander("How the selected marriage-timing score is calculated"):
             st.markdown("""**1. D1 Saturn/Jupiter transit score**
