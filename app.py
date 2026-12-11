@@ -2491,8 +2491,7 @@ if result:
                 first_lord = SIGN_LORDS[RASHIS[first_sign]]
                 seventh_lord = SIGN_LORDS[RASHIS[seventh_sign]]
 
-                # STAGE 1: calculate and score Vimshottari periods first.
-                # No transit calculation is performed until this Dasha screening is ready.
+                # Calculate the selected methods independently; neither consumes the other's scores.
                 dasha_timeline = None
                 scored_dasha_periods = []
                 if use_dasha:
@@ -2546,18 +2545,8 @@ if result:
             f"D1 Ascendant: {result['ascendant']['sign']}"
         )
         transit_windows = transit_result["windows"]
-        correlated_windows = transit_result.get("correlated_windows", [])
         dasha_timeline = transit_result.get("dasha_timeline")
         active_mode = transit_result.get("analysis_mode", "both")
-        if dasha_timeline:
-            start_dasha = get_vimshottari_at(
-                dasha_timeline, datetime.combine(transit_result["start_date"], time(12, 0))
-            )
-            if start_dasha:
-                st.caption(
-                    "Vimshottari at forecast start: "
-                    f"{start_dasha['mahadasha']} / {start_dasha['antardasha']} / {start_dasha['pratyantardasha']}"
-                )
         dasha_periods = transit_result.get("scored_dasha_periods", [])
         transit_windows = transit_result.get("windows", [])
         if dasha_timeline:
@@ -2696,8 +2685,8 @@ if result:
         else:
             st.caption("AI synthesis of both methods is available when both Dasha and transit analysis are selected.")
 
-            with st.expander("How the selected marriage-timing score is calculated"):
-                st.markdown("""**1. D1 Saturn/Jupiter transit score**
+        with st.expander("How the selected marriage-timing score is calculated"):
+            st.markdown("""**1. D1 Saturn/Jupiter transit score**
 - +2 when Saturn or Jupiter occupies the same Rashi as a D1 target.
 - +1 when it aspects the target Rashi by Parashari Graha Drishti.
 - Targets: D1 1st house, 7th house, 1st lord and 7th lord. Venus is excluded from transit scoring.
