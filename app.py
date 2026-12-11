@@ -451,7 +451,11 @@ def call_groq_marriage_analysis(api_key, prompt):
     """Run the detailed marriage-timing synthesis through AstroDecoder's existing Groq client."""
     if not api_key:
         raise RuntimeError("GROQ_API_KEY was not found in Streamlit Secrets or the environment.")
-    return _call_openai_compatible_ai("Groq", api_key, prompt)
+    # The previous 2,400-token completion reserve pushed this complete timeline
+    # over Groq on-demand's 8,000 TPM ceiling. Keep the chart-wide default unchanged.
+    return _call_openai_compatible_ai(
+        "Groq", api_key, prompt, max_completion_tokens=1400
+    )
 
 
 
@@ -532,7 +536,7 @@ def build_ai_synthesis_prompt(chart):
     return "\n".join(lines)
 
 
-def _call_openai_compatible_ai(provider, api_key, prompt):
+def _call_openai_compatible_ai(provider, api_key, prompt, max_completion_tokens=None):
     """Call an OpenAI-compatible provider and return a useful diagnostic on failure."""
     if provider == "Groq":
         endpoint = "https://api.groq.com/openai/v1/chat/completions"
@@ -553,8 +557,12 @@ def _call_openai_compatible_ai(provider, api_key, prompt):
         "temperature": 0.25,
         # GPT-OSS uses some completion tokens for internal reasoning. Keep its
         # effort low and reserve enough completion capacity for visible synthesis.
-        # The compact prompt is capped separately to stay within the 8K on-demand TPM.
-        "max_completion_tokens": 2400 if provider == "Groq" else 1400,
+        # Marriage analysis supplies a lower per-call cap to fit the 8K on-demand TPM.
+        "max_completion_tokens": (
+            max_completion_tokens
+            if max_completion_tokens is not None
+            else (2400 if provider == "Groq" else 1400)
+        ),
         **({"reasoning_effort": "low"} if provider == "Groq" else {}),
         "stream": False,
     }
