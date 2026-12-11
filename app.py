@@ -1387,6 +1387,96 @@ def calculate_vimshottari_timeline(moon_longitude, birth_datetime, start_date, e
     }
 
 
+
+def build_full_vimshottari_sequence(moon_longitude, birth_datetime, current_datetime=None):
+    """Build the complete nine-Mahadasha (120-year) cycle and all AD/PD subperiods."""
+    moon_longitude = float(moon_longitude) % 360.0
+    birth_local = birth_datetime.replace(tzinfo=None)
+    current_local = current_datetime.replace(tzinfo=None) if current_datetime else None
+
+    nakshatra_span = 360.0 / 27.0
+    nakshatra_position = moon_longitude / nakshatra_span
+    nakshatra_index = min(26, int(nakshatra_position))
+    fraction_elapsed = nakshatra_position - nakshatra_index
+    nakshatra_name = NAKSHATRAS[nakshatra_index]
+    nakshatra_lord = VIMSHOTTARI_SEQUENCE[nakshatra_index % 9]
+    nakshatra_pada = min(4, int(fraction_elapsed * 4) + 1)
+
+    first_md_total_days = VIMSHOTTARI_YEARS[nakshatra_lord] * VIMSHOTTARI_YEAR_DAYS
+    md_cursor = birth_local - timedelta(days=first_md_total_days * fraction_elapsed)
+    md_lord = nakshatra_lord
+
+    mahadashas = []
+    antardashas = []
+    pratyantardashas = []
+
+    # One complete cycle contains all nine lords and totals 120 Vimshottari years.
+    for md_index in range(9):
+        md_days = VIMSHOTTARI_YEARS[md_lord] * VIMSHOTTARI_YEAR_DAYS
+        md_end = md_cursor + timedelta(days=md_days)
+        mahadashas.append({
+            "lord": md_lord,
+            "start": md_cursor,
+            "end": md_end,
+            "years": VIMSHOTTARI_YEARS[md_lord],
+            "starts_before_birth": md_cursor < birth_local,
+            "active_at_birth": md_cursor <= birth_local < md_end,
+            "active_now": bool(current_local and md_cursor <= current_local < md_end),
+        })
+
+        ad_cursor = md_cursor
+        ad_lord = md_lord
+        for ad_index in range(9):
+            ad_days = md_days * VIMSHOTTARI_YEARS[ad_lord] / 120.0
+            ad_end = md_end if ad_index == 8 else min(
+                md_end, ad_cursor + timedelta(days=ad_days)
+            )
+            antardashas.append({
+                "mahadasha": md_lord,
+                "lord": ad_lord,
+                "start": ad_cursor,
+                "end": ad_end,
+                "active_at_birth": ad_cursor <= birth_local < ad_end,
+                "active_now": bool(current_local and ad_cursor <= current_local < ad_end),
+            })
+
+            pd_cursor = ad_cursor
+            pd_lord = ad_lord
+            for pd_index in range(9):
+                pd_days = ad_days * VIMSHOTTARI_YEARS[pd_lord] / 120.0
+                pd_end = ad_end if pd_index == 8 else min(
+                    ad_end, pd_cursor + timedelta(days=pd_days)
+                )
+                pratyantardashas.append({
+                    "mahadasha": md_lord,
+                    "antardasha": ad_lord,
+                    "lord": pd_lord,
+                    "start": pd_cursor,
+                    "end": pd_end,
+                    "active_at_birth": pd_cursor <= birth_local < pd_end,
+                    "active_now": bool(current_local and pd_cursor <= current_local < pd_end),
+                })
+                pd_cursor = pd_end
+                pd_lord = _next_vimshottari_lord(pd_lord)
+
+            ad_cursor = ad_end
+            ad_lord = _next_vimshottari_lord(ad_lord)
+
+        md_cursor = md_end
+        md_lord = _next_vimshottari_lord(md_lord)
+
+    return {
+        "birth_nakshatra": nakshatra_name,
+        "birth_pada": nakshatra_pada,
+        "birth_nakshatra_lord": nakshatra_lord,
+        "mahadashas": mahadashas,
+        "antardashas": antardashas,
+        "pratyantardashas": pratyantardashas,
+        "cycle_start": mahadashas[0]["start"],
+        "cycle_end": mahadashas[-1]["end"],
+        "cycle_years": sum(item["years"] for item in mahadashas),
+    }
+
 def get_vimshottari_at(timeline, moment):
     """Return the active Mahadasha, Antardasha and Pratyantardasha."""
     for period in timeline.get("intervals", []):
@@ -2411,33 +2501,100 @@ if result:
         st.session_state["planet_prediction_chart_signature"] = chart_signature
 
     st.divider()
-    st.subheader("Vimshottari Dasha — current period")
-    india_today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    st.subheader("Vimshottari Dasha — full 120-year sequence")
+    india_now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    india_today = india_now.date()
     current_dasha_timeline = calculate_vimshottari_timeline(
         result["positions"]["Moon"]["longitude"], result["birth_local"],
         india_today, india_today,
+    )
+    full_vimshottari = build_full_vimshottari_sequence(
+        result["positions"]["Moon"]["longitude"], result["birth_local"], india_now
     )
     current_dasha = get_vimshottari_at(
         current_dasha_timeline, datetime.combine(india_today, time(12, 0))
     )
     st.caption(
-        f"Birth Moon: {current_dasha_timeline['birth_nakshatra']} Nakshatra, "
-        f"Pada {current_dasha_timeline['birth_pada']} · "
-        f"Nakshatra lord: {current_dasha_timeline['birth_nakshatra_lord']} · "
+        f"Birth Moon: {full_vimshottari['birth_nakshatra']} Nakshatra, "
+        f"Pada {full_vimshottari['birth_pada']} · "
+        f"Nakshatra lord: {full_vimshottari['birth_nakshatra_lord']} · "
         "Sidereal Moon, Lahiri Ayanamsa"
     )
     if current_dasha:
-        dasha_cols = st.columns(2)
-        dasha_cols[0].metric("Mahadasha", current_dasha["mahadasha"])
-        dasha_cols[1].metric("Antardasha", current_dasha["antardasha"])
+        dasha_cols = st.columns(3)
+        dasha_cols[0].metric("Current Mahadasha", current_dasha["mahadasha"])
+        dasha_cols[1].metric("Current Antardasha", current_dasha["antardasha"])
+        dasha_cols[2].metric("Current Pratyantardasha", current_dasha["pratyantardasha"])
     else:
         st.warning("Could not identify the running Vimshottari period for today.")
+
+    st.caption(
+        f"Complete cycle: {full_vimshottari['cycle_start']:%d %b %Y} to "
+        f"{full_vimshottari['cycle_end']:%d %b %Y} · "
+        f"{full_vimshottari['cycle_years']:.0f} Vimshottari years. "
+        "The first Mahadasha may begin before birth; its unexpired balance at birth is included."
+    )
+    mahadasha_rows = []
+    for rank, period in enumerate(full_vimshottari["mahadashas"], start=1):
+        status = []
+        if period["active_at_birth"]:
+            status.append("Running at birth")
+        if period["active_now"]:
+            status.append("Current")
+        mahadasha_rows.append({
+            "Sequence": rank,
+            "Mahadasha": period["lord"],
+            "Start": period["start"].strftime("%d %b %Y %H:%M"),
+            "End": period["end"].strftime("%d %b %Y %H:%M"),
+            "Full duration (years)": period["years"],
+            "Status": " · ".join(status) if status else "",
+        })
+    st.dataframe(mahadasha_rows, use_container_width=True, hide_index=True)
+
+    with st.expander("Full Antardasha sequence — all 81 periods"):
+        antardasha_rows = []
+        for rank, period in enumerate(full_vimshottari["antardashas"], start=1):
+            status = []
+            if period["active_at_birth"]:
+                status.append("At birth")
+            if period["active_now"]:
+                status.append("Current")
+            antardasha_rows.append({
+                "Sequence": rank,
+                "Mahadasha": period["mahadasha"],
+                "Antardasha": period["lord"],
+                "Start": period["start"].strftime("%d %b %Y %H:%M"),
+                "End": period["end"].strftime("%d %b %Y %H:%M"),
+                "Status": " · ".join(status) if status else "",
+            })
+        st.dataframe(antardasha_rows, use_container_width=True, hide_index=True)
+
+    with st.expander("Full Pratyantardasha sequence — all 729 periods"):
+        pratyantardasha_rows = []
+        for rank, period in enumerate(full_vimshottari["pratyantardashas"], start=1):
+            status = []
+            if period["active_at_birth"]:
+                status.append("At birth")
+            if period["active_now"]:
+                status.append("Current")
+            pratyantardasha_rows.append({
+                "Sequence": rank,
+                "Mahadasha": period["mahadasha"],
+                "Antardasha": period["antardasha"],
+                "Pratyantardasha": period["lord"],
+                "Start": period["start"].strftime("%d %b %Y %H:%M"),
+                "End": period["end"].strftime("%d %b %Y %H:%M"),
+                "Status": " · ".join(status) if status else "",
+            })
+        st.dataframe(pratyantardasha_rows, use_container_width=True, hide_index=True)
+
     with st.expander("Vimshottari calculation method"):
         st.markdown(
-            "The birth Mahadasha is selected from the lord of the natal Moon's "
-            "Nakshatra. The unexpired portion at birth is calculated from the "
-            "Moon's progress through that Nakshatra. Antardasha and Pratyantardasha "
-            "lengths are proportional to the standard 120-year Vimshottari sequence. "
+            "The complete 120-year sequence begins at the actual start of the Mahadasha "
+            "indicated by the natal Moon's Nakshatra. The first Mahadasha began before birth "
+            "when applicable; only its remaining balance runs after birth. Each Mahadasha "
+            "contains nine Antardashas, and each Antardasha contains nine Pratyantardashas, "
+            "calculated proportionally from the standard Vimshottari year allocations. "
             "AstroDecoder uses a 365.25-day year for date arithmetic."
         )
 
