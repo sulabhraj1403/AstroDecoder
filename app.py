@@ -1674,45 +1674,6 @@ def score_vimshottari_periods(
     return scored_periods
 
 
-def correlate_transit_windows_with_dasha(transit_windows, scored_dasha_periods):
-    """Stage 2: check transits only after all Dasha periods have been scored."""
-    correlated = []
-    for dasha_period in scored_dasha_periods:
-        dasha_start = dasha_period["start_datetime"]
-        dasha_end_exclusive = dasha_period["end_datetime"] + timedelta(microseconds=1)
-        for transit_window in transit_windows:
-            transit_start = datetime.combine(transit_window["start_date"], time.min)
-            transit_end_exclusive = datetime.combine(
-                transit_window["end_date"] + timedelta(days=1), time.min
-            )
-            segment_start = max(dasha_start, transit_start)
-            segment_end = min(dasha_end_exclusive, transit_end_exclusive)
-            if segment_start >= segment_end:
-                continue
-
-            end_inclusive = segment_end - timedelta(microseconds=1)
-            item = dict(dasha_period)
-            transit_score = int(transit_window["score"])
-            item.update({
-                "start_datetime": segment_start,
-                "end_datetime": end_inclusive,
-                "start_date": segment_start.date(),
-                "end_date": end_inclusive.date(),
-                "transit_score": transit_score,
-                "total_score": transit_score + dasha_period["dasha_activation_score"],
-                "transit_signs": transit_window.get("transit_signs", {}),
-                "activations": transit_window.get("activations", []),
-            })
-            correlated.append(item)
-
-    # Dasha activation is the primary rank; transit score breaks Dasha-score ties.
-    correlated.sort(key=lambda item: (
-        -item["dasha_activation_score"],
-        -item["transit_score"],
-        item["start_datetime"],
-    ))
-    return correlated
-
 
 def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start_date, end_date):
     """Build a compact prompt with separate Dasha and transit datasets."""
