@@ -79,7 +79,7 @@ def get_geoapify_api_key():
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def search_places(query, api_key):
-    """Search India and Nepal with Geoapify's Address Autocomplete API."""
+    """Search worldwide locations with Geoapify's Address Autocomplete API."""
     query = (query or "").strip()
     if len(query) < 3 or not api_key:
         return []
@@ -89,7 +89,6 @@ def search_places(query, api_key):
         "limit": 8,
         "lang": "en",
         "format": "json",
-        "countrycodes": "in,np",
         "apiKey": api_key,
     })
     url = "https://api.geoapify.com/v1/geocode/autocomplete?" + params
@@ -2318,8 +2317,8 @@ if paste_notice:
 st.divider()
 st.markdown("### Birth details")
 st.caption(
-    "Enter the birthplace and its coordinates. For locations in India, "
-    "the timezone is normally Asia/Kolkata."
+    "Search for a birthplace anywhere in the world. Include the country name "
+    "to distinguish places with similar names; the selected location fills its coordinates and timezone."
 )
 
 default_lat = 26.1200
@@ -2352,7 +2351,7 @@ with c1:
     birth_time = st.time_input("Local birth time", key="birth_time_input")
     place_query = st.text_input(
         "Birthplace", key="birthplace_query", on_change=clear_selected_birthplace,
-        placeholder="Start typing a city, town or village (e.g. Dhaka, Bihar)"
+        placeholder="City, town or village, country (e.g. Dhaka, India or London, UK)"
     )
     geoapify_key = get_geoapify_api_key()
     place_matches = []
