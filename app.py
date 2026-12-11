@@ -2070,12 +2070,24 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
             "pratyantardasha_priority_score",
         ))
         total = item.get("dasha_activation_score", 0)
-        # D1/D9 and natal-Nakshatra details are supplied once in LORD PROFILES.
-        # The row retains its full chronology, active MD/AD/PD, gate and level scores.
+        nk_summary = []
+        for nk in item.get("nakshatra_lord_results", []) or []:
+            active = "".join(
+                role_codes.get(clean(role), clean(role)[:1])
+                for role in (nk.get("active_as") or [])
+            ) or "-"
+            counted = "+" if nk.get("counted_separately") else "="
+            nk_summary.append(
+                f"{clean(nk.get('nakshatra_lord'))}{counted}"
+                f"{nk.get('d1_score', 0)}/{nk.get('d9_score', 0)}@{active}"
+            )
+        # Detailed D1/D9 lord profiles are supplied once; row-level NK marks
+        # show whether each Nakshatra lord was scored separately or already active.
         dasha_lines.append(
             f"{code}|r{original_dasha_rank[id(item)]}|{start_text}-{end_text}|"
             f"{running_lords.get('M', '?')}/{running_lords.get('A', '?')}/"
-            f"{running_lords.get('P', '?')}|{gate}|p{priority}|tot{total}"
+            f"{running_lords.get('P', '?')}|{gate}|p{priority}|tot{total}|"
+            f"NK={','.join(nk_summary) or '-'}"
         )
 
     profile_lines = [lord_profiles[key] for key in sorted(lord_profiles)]
@@ -2273,7 +2285,7 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         f"D1 Lagna={chart['ascendant']['sign']}; 7H={RASHIS[seventh_sign_index]}; 1L={first_lord}; 7L={seventh_lord}.",
         f"D9 Lagna={chart['d9_ascendant']['sign']}; Moon={moon_nakshatra}-{moon_pada}/{moon_nakshatra_lord}.",
         f"Gate rule: MD and AD each need {DASHA_MARRIAGE_PERMISSION_MIN_SCORE}; Y=both pass; N-MD/N-AD=blocked; PD refines only. MD>AD>PD hierarchy. Never add Dasha and transit scores.",
-        "Lord profiles are deduplicated; apply a lord's D1/D9 links, Nakshatra lord and V/J/R/M bonuses whenever it appears as MD, AD or PD. D1/D9 profile details and row priority scores must not be double-counted.",
+        "Lord profiles are deduplicated; apply each lord's D1/D9 links, natal Nakshatra and V/J/R/M bonuses to every MD/AD/PD occurrence. Row NK: lord+ means separately scored; lord= means already active as an MD/AD/PD lord; pair is D1/D9 score, @ lists active levels. Do not double-count.",
         "",
         "LORD PROFILES (D1/D9 links, scores, natal Nakshatra/pada/lord; V/J/R/M=bonus):",
         "\n".join(profile_lines) if profile_lines else "None.",
