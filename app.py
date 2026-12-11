@@ -1344,7 +1344,6 @@ def calculate_marriage_transit_windows(
             item["date"] - windows[-1]["end_date"]
         ).days == 1:
             windows[-1]["end_date"] = item["date"]
-            windows[-1]["score"] += item["score"]
         else:
             windows.append({
                 "start_date": item["date"],
@@ -1361,8 +1360,9 @@ def calculate_marriage_transit_windows(
 
     for window in windows:
         window.pop("_signature", None)
-    # Window score is the accumulated total of qualifying daily activations.
-    # Apply the minimum after aggregation; duration is not a separate rank factor.
+    # Score each unique Saturn/Jupiter-to-target configuration once. Daily scanning
+    # determines the date range only; it must not multiply points by window duration.
+    # Duration is not a separate rank factor.
     windows = [
         window for window in windows
         if int(window["score"]) >= int(minimum_score)
@@ -2049,8 +2049,9 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         "Only after both MD and AD pass, use PD as the final level to refine or strengthen the timing.",
         "Within eligible D entries, rank Mahadasha priority score first, Antardasha second, Pratyantardasha third, then earlier start date. Aggregate total cannot override this hierarchy.",
         "Never choose an X entry as a marriage date window. If there are no D entries, the Dasha-based window must be Not identified.",
-        "Each transit window score is the accumulated sum of Saturn/Jupiter activation points across the complete window.",
-        "There is no separate duration score or duration-based ranking. Rank transit windows only by accumulated total points descending; earlier start date breaks equal-point ties.",
+        "Each transit window score counts each active Saturn/Jupiter-to-target relationship once: +2 for occupation or +1 for Parashari aspect.",
+        "Do not multiply points by the number of days in a window. Duration only defines the dates during which that same transit configuration remains active.",
+        "There is no separate duration score or duration-based ranking. Rank transit windows only by total points descending; earlier start date breaks equal-point ties.",
         "The first transit entry T1 is therefore the highest-ranked transit window. You MUST use T1 as the transit-based window.",
         "Then compare the date ranges qualitatively: identify agreement, overlap, sequence,",
         "and disagreement between the two independent methods. Both methods have equal status",
@@ -2070,11 +2071,11 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         "D9 natal placements (planet:sign/whole-sign house): " + d9_placements,
         f"DASHA DATASET: {eligible_rank} eligible periods (D entries) and {blocked_rank} blocked periods (X entries). Eligible entries are sorted by MD, then AD, then PD score descending, then start date.",
         "\n".join(dasha_lines),
-        f"TRANSIT DATASET: {len(transit_lines)} windows, sorted only by accumulated total points descending, then start date.",
+        f"TRANSIT DATASET: {len(transit_lines)} windows, sorted only by unique-configuration total points descending, then start date.",
         "\n".join(transit_lines),
         "PREDICTION TASK: Analyse both complete datasets internally, keeping Dasha and transit scoring independent.",
         "Choose the strongest Dasha date window by copying the dates from D1, the first eligible D entry. If no D entry exists, output Not identified. Never use an X entry; a high PD score cannot override an MD or AD gate failure.",
-        "For the transit-based date window, copy the dates of the pre-ranked first entry T1, ranked only by accumulated total points.",
+        "For the transit-based date window, copy the dates of the pre-ranked first entry T1, ranked only by its unique-configuration total points.",
         "Then provide an overall date window only when the two methods show a meaningful agreement or sequence. Do not force agreement or invent dates when they conflict.",
         "STRICT OUTPUT FORMAT — output exactly these three lines and nothing else:",
         "Dasha-based window: DD Month YYYY – DD Month YYYY (or Not identified)",
@@ -2951,9 +2952,9 @@ if result:
     with transit_col2:
         if use_transits:
             transit_minimum = st.slider(
-                "Minimum total transit points per window", min_value=1, max_value=500, value=3,
-                help="Only completed windows whose accumulated total reaches this many D1 Saturn/Jupiter transit points are included.",
-                key="marriage_transit_minimum",
+                "Minimum transit points per window", min_value=1, max_value=28, value=3,
+                help="Each Saturn/Jupiter-to-target hit is counted once per unchanged transit configuration: +2 for occupation, +1 for aspect. Maximum possible score is 28 for female charts.",
+                key="marriage_transit_minimum_v2",
             )
         else:
             transit_minimum = 1
@@ -3128,7 +3129,7 @@ if result:
 
         if active_mode in ("transit", "both"):
             st.markdown("#### Saturn/Jupiter transit analysis")
-            st.caption("Ranked only by accumulated Saturn/Jupiter points across each complete window. Earlier start date breaks equal-point ties. Duration is not a separate score or ranking factor. Dasha scores are not used here.")
+            st.caption("Each active Saturn/Jupiter-to-target relationship is counted once per unchanged transit configuration (+2 occupation, +1 aspect); points are not multiplied by the number of days. Ranked by total points, then earlier start date. Duration is not a separate score or ranking factor. Dasha scores are not used here.")
             if not transit_windows:
                 st.info("No transit windows reached the selected minimum score. Lower the minimum score or extend the date range.")
             else:
@@ -3235,7 +3236,7 @@ if result:
 
 **Dasha permission hierarchy:** the Mahadasha lord must first score at least 2 points. The Antardasha lord must independently reach the same threshold. If either fails, the period is blocked; a high Pratyantardasha score cannot create a marriage result. Only after both MD and AD pass is the Pratyantardasha used to refine timing. Among eligible periods, scores are ranked MD first, then AD, then PD; start date breaks a complete tie. Aggregate total is reference only.
 
-**The two methods are scored and ranked independently.** Transit window points are accumulated across the complete window: +2 for Saturn/Jupiter transiting over a target and +1 for aspecting a target. All charts use the D1 1st/7th houses and their lords; female charts additionally use natal Venus, Jupiter and Mars. Windows are ranked only by total points descending; earlier start date breaks equal-point ties. Dasha ranking uses D1/D9 links for active MD/AD/PD lords, natal Nakshatra-lord links and Venus/Jupiter/Rahu/Moon Dasha bonuses, prioritised MD > AD > PD. When both methods are selected, Groq reviews the two separate datasets, compares their timing qualitatively, and provides independent findings plus an overall synthesis. No cross-method score or tie-breaker is used.
+**The two methods are scored and ranked independently.** For each unchanged Saturn/Jupiter transit configuration, each planet-to-target relationship is counted once: +2 for occupation and +1 for aspect. The score is not multiplied by the number of days in the window. All charts use the D1 1st/7th houses and their lords; female charts additionally use natal Venus, Jupiter and Mars. Windows are ranked only by total points descending; earlier start date breaks equal-point ties. Dasha ranking uses D1/D9 links for active MD/AD/PD lords, natal Nakshatra-lord links and Venus/Jupiter/Rahu/Moon Dasha bonuses, prioritised MD > AD > PD. When both methods are selected, Groq reviews the two separate datasets, compares their timing qualitatively, and provides independent findings plus an overall synthesis. No cross-method score or tie-breaker is used.
 """)
         st.warning(
             "This is a rule-based astrological screening score, not a statistical probability or a guarantee "
