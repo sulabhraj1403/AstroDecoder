@@ -1882,13 +1882,15 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         "\n".join(dasha_lines),
         f"TRANSIT DATASET: {len(transit_lines)} windows, already sorted by transit score descending, date ascending.",
         "\n".join(transit_lines),
-        "PREDICTION TASK:",
-        "1. State the strongest marriage-supportive period indicated by Dasha alone and explain its MD/AD/PD, D1/D9 and Nakshatra-lord factors.",
-        "2. State the strongest period indicated by transits alone and explain Saturn/Jupiter activations and targets.",
-        "3. Give one overall approximate marriage-favourable window, ideally 6–12 months, based on the independent agreement or meaningful sequence of both methods. Do not force agreement if they conflict.",
-        "4. Explicitly discuss periods where Dasha is strong but transits are weak, and vice versa.",
-        "5. Give exact approximate start/end dates, reasoning and limitations. Do not give statistical probability or guarantee marriage.",
-        "Label the astrological support as strong, moderate or limited, not as certainty.",
+        "PREDICTION TASK: Analyse both complete datasets internally, keeping Dasha and transit scoring independent.",
+        "Choose the strongest Dasha date window using Dasha ranking only, and the strongest transit date window using transit ranking only.",
+        "Then provide an overall date window only when the two methods show a meaningful agreement or sequence. Do not force agreement or invent dates when they conflict.",
+        "STRICT OUTPUT FORMAT — output exactly these three lines and nothing else:",
+        "Dasha-based window: DD Month YYYY – DD Month YYYY (or Not identified)",
+        "Transit-based window: DD Month YYYY – DD Month YYYY (or Not identified)",
+        "Overall favourable window: DD Month YYYY – DD Month YYYY (or No clear overall window)",
+        "Do not include analysis, reasons, planet names, Dasha details, scores, strength labels, probabilities, caveats, introduction or conclusion.",
+        "Use dates within the selected date range. Never invent or extrapolate dates outside the supplied datasets.",
     ])
 
     # Keep the complete two-stream dataset inside a conservative on-demand TPM budget.
@@ -2922,11 +2924,8 @@ if result:
         }, sort_keys=True)
 
         if active_mode == "both":
-            st.markdown("#### AI synthesis — independent Dasha and transit predictions")
-            st.caption(
-                f"Groq receives both complete datasets separately: {len(dasha_periods)} Dasha periods "
-                f"and {len(transit_windows)} transit windows. Neither method is used as a tie-breaker."
-            )
+            st.markdown("#### Final marriage date windows")
+            st.caption("Groq analyses the two methods separately and displays only the final date ranges.")
             if st.button(
                 "Ask Groq AI to analyse both methods and predict",
                 type="primary",
