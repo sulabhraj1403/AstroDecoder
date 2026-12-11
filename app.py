@@ -3495,9 +3495,9 @@ if result:
                 key="ask_grok_marriage_window",
                 disabled=not (dasha_periods or transit_windows),
             ):
-                xai_key = get_ai_api_key("XAI_API_KEY")
+                xai_key = get_ai_api_key("GROK_API_KEY")
                 if not xai_key:
-                    st.error("Add XAI_API_KEY in Streamlit Cloud Secrets to use Grok marriage analysis.")
+                    st.error("Add GROK_API_KEY in Streamlit Cloud Secrets to use Grok marriage analysis.")
                 else:
                     try:
                         prompt = build_ai_marriage_window_prompt(
