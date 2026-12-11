@@ -52,12 +52,12 @@ _saved_birth_component_dir.mkdir(parents=True, exist_ok=True)
 _saved_birth_component_html = _saved_birth_component_dir / "index.html"
 if (
     not _saved_birth_component_html.exists()
-    or "ASTRODECODER_STORED_CHARTS_V3" not in _saved_birth_component_html.read_text(encoding="utf-8")
+    or "ASTRODECODER_STORED_CHARTS_V4" not in _saved_birth_component_html.read_text(encoding="utf-8")
 ):
-    _saved_birth_component_html.write_text('<!DOCTYPE html>\n<!-- ASTRODECODER_STORED_CHARTS_V3 -->\n<html>\n<head>\n<meta charset="utf-8">\n<style>\n  body { margin:0; font-family:Arial,sans-serif; color:#26384a; }\n  .wrap { background:#fffdf8; border:1px solid #e6e0d4; border-radius:12px; padding:12px; }\n  .heading { font-weight:700; margin:0 0 10px; }\n  .entry { display:flex; align-items:center; gap:10px; border:1px solid #e6e0d4; border-radius:8px; padding:9px; margin:7px 0; }\n  .profiles-scroll { height:300px; max-height:300px; overflow-y:scroll; overflow-x:hidden; overscroll-behavior:contain; padding:2px 7px 2px 0; -webkit-overflow-scrolling:touch; scrollbar-width:thin; scrollbar-color:#9b958a #eeeae2; }\n  .profiles-scroll::-webkit-scrollbar { width:10px; }\n  .profiles-scroll::-webkit-scrollbar-track { background:#eeeae2; border-radius:8px; }\n  .profiles-scroll::-webkit-scrollbar-thumb { background:#9b958a; border-radius:8px; }\n  .profiles-scroll::-webkit-scrollbar-thumb:hover { background:#716b61; }\n  #profileFilter { box-sizing:border-box; width:100%; margin:8px 0; padding:9px 10px; border:1px solid #d8d2c8; border-radius:7px; font-size:14px; }\n  .details { flex:1; min-width:0; font-size:13px; line-height:1.45; }\n  .muted { color:#687582; font-size:12px; }\n  button { border:0; border-radius:6px; padding:8px 12px; cursor:pointer; font-weight:600; }\n  .primary { background:#26384a; color:white; }\n  .danger { background:#eeeae2; color:#554b40; }\n  .empty { color:#687582; font-size:13px; margin:4px 0; }\n  #status { font-size:12px; margin-left:9px; color:#526b53; }\n</style>\n</head>\n<body>\n<div id="root"></div>\n<script>\n(() => {\n  const STORAGE_KEY = \'astrodecoder_birth_profiles_v2\';\n  const LEGACY_KEY = \'astrodecoder_saved_charts_v1\';\n  const root = document.getElementById(\'root\');\n  let currentArgs = {};\n\n  function post(type, extra = {}) {\n    window.parent.postMessage({isStreamlitMessage: true, type, ...extra}, \'*\');\n  }\n  function setValue(value) {\n    post(\'streamlit:setComponentValue\', {value, dataType: \'json\'});\n  }\n  function setHeight(height) {\n    post(\'streamlit:setFrameHeight\', {height});\n  }\n  function readProfiles() {\n    try {\n      const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || \'[]\');\n      return Array.isArray(value) ? value : [];\n    } catch (e) { return []; }\n  }\n  function writeProfiles(items) {\n    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));\n  }\n  function esc(value) {\n    return String(value == null ? \'\' : value).replace(/[&<>"\']/g, ch =>\n      ({\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\',"\'":\'&#39;\'}[ch]));\n  }\n  function validProfile(p) {\n    return p && p.birth_date && p.birth_time && p.place &&\n      Number.isFinite(Number(p.latitude)) && Number.isFinite(Number(p.longitude)) && p.timezone_name;\n  }\n  function profileKey(p) {\n    return [p.name, p.birth_date, p.birth_time, p.place, p.latitude, p.longitude, p.timezone_name].join(\'|\');\n  }\n  function showSelector() {\n    const items = readProfiles();\n    root.innerHTML = \'<div class="wrap"><div class="heading">Open a saved chart</div><div id="count" class="muted"></div><input id="profileFilter" type="search" placeholder="Search by name, date or birthplace" aria-label="Search saved charts"><div id="profiles" class="profiles-scroll"></div><div id="legacy" class="muted"></div></div>\';\n    const list = root.querySelector(\'#profiles\');\n    const legacy = root.querySelector(\'#legacy\');\n    const count = root.querySelector(\'#count\');\n    const filter = root.querySelector(\'#profileFilter\');\n    count.textContent = items.length + (items.length === 1 ? \' saved chart\' : \' saved charts\');\n    filter.hidden = items.length === 0;\n    filter.addEventListener(\'input\', () => {\n      const query = filter.value.trim().toLowerCase();\n      let visible = 0;\n      list.querySelectorAll(\'.entry\').forEach(entry => {\n        const match = !query || entry.textContent.toLowerCase().includes(query);\n        entry.hidden = !match;\n        if (match) visible += 1;\n      });\n      count.textContent = query\n        ? visible + \' of \' + items.length + \' saved charts shown\'\n        : items.length + (items.length === 1 ? \' saved chart\' : \' saved charts\');\n    });\n    if (!items.length) {\n      list.innerHTML = \'<p class="empty">No saved birth details in this browser yet. Calculate a chart, then save its birth details below the charts.</p>\';\n    } else {\n      list.innerHTML = items.map((p, i) =>\n        \'<div class="entry"><div class="details"><b>\' + esc(p.name || \'Unnamed chart\') + \'</b><br>\' +\n        esc(p.birth_date) + \' · \' + esc(p.birth_time) + \'<br>\' + esc(p.place) + \'</div>\' +\n        \'<button class="primary" data-open="\' + i + \'">Open</button>\' +\n        \'<button class="danger" data-delete="\' + i + \'">Delete</button></div>\'\n      ).join(\'\');\n      list.querySelectorAll(\'[data-open]\').forEach(button => button.addEventListener(\'click\', () => {\n        const profile = readProfiles()[Number(button.dataset.open)];\n        if (validProfile(profile)) {\n          setValue({action:\'open\', profile, event_id: Date.now().toString(36) + Math.random().toString(36).slice(2)});\n        }\n      }));\n      list.querySelectorAll(\'[data-delete]\').forEach(button => button.addEventListener(\'click\', () => {\n        const next = readProfiles();\n        next.splice(Number(button.dataset.delete), 1);\n        writeProfiles(next);\n        showSelector();\n      }));\n    }\n    try {\n      const old = JSON.parse(localStorage.getItem(LEGACY_KEY) || \'[]\');\n      if (Array.isArray(old) && old.length) {\n        legacy.textContent = \'Older saved chart images cannot restore birth inputs. Recalculate each chart and save its birth details again.\';\n      }\n    } catch (e) {}\n    // Keep the component frame compact; the inner list scrolls when there are\n    // more entries than fit on screen, so no saved profile is clipped.\n    setHeight(500);\n  }\n  function showSaver(profile) {\n    if (!validProfile(profile)) {\n      root.innerHTML = \'<div class="muted">Calculate a chart to save its birth details in this browser.</div>\';\n      setHeight(42);\n      return;\n    }\n    root.innerHTML = \'<div class="wrap"><b>Save birth details in this browser</b><p class="muted" style="margin:6px 0 10px">Only the name, date, time, birthplace, coordinates and timezone are saved. Charts are recalculated when you open a saved entry.</p><button id="save" class="primary">Save birth details</button><span id="status"></span></div>\';\n    root.querySelector(\'#save\').addEventListener(\'click\', () => {\n      const items = readProfiles();\n      const next = {...profile};\n      const signature = profileKey(next);\n      const existing = items.findIndex(item => profileKey(item) === signature);\n      if (existing >= 0) items.splice(existing, 1);\n      items.unshift(next);\n      try {\n        writeProfiles(items);\n        root.querySelector(\'#status\').textContent = \'Saved in this browser.\';\n      } catch (e) {\n        root.querySelector(\'#status\').textContent = \'Could not save. Browser storage may be disabled.\';\n      }\n      setHeight(105);\n    });\n    setHeight(105);\n  }\n  function render(args) {\n    currentArgs = args || {};\n    if (currentArgs.mode === \'save\') showSaver(currentArgs.current_profile);\n    else showSelector();\n  }\n\n  window.addEventListener(\'message\', event => {\n    const data = event.data || {};\n    if (data.type === \'streamlit:render\') render(data.args || {});\n  });\n  post(\'streamlit:componentReady\', {apiVersion: 1});\n  setHeight(100);\n})();\n</script>\n</body>\n</html>\n', encoding="utf-8")
+    _saved_birth_component_html.write_text('<!DOCTYPE html>\n<!-- ASTRODECODER_STORED_CHARTS_V3 -->\n<html>\n<head>\n<meta charset="utf-8">\n<style>\n  body { margin:0; font-family:Arial,sans-serif; color:#26384a; }\n  .wrap { background:#fffdf8; border:1px solid #e6e0d4; border-radius:12px; padding:12px; }\n  .heading { font-weight:700; margin:0 0 10px; }\n  .entry { display:flex; align-items:center; gap:10px; border:1px solid #e6e0d4; border-radius:8px; padding:9px; margin:7px 0; }\n  .profiles-scroll { height:300px; max-height:300px; overflow-y:scroll; overflow-x:hidden; overscroll-behavior:contain; padding:2px 7px 2px 0; -webkit-overflow-scrolling:touch; scrollbar-width:thin; scrollbar-color:#9b958a #eeeae2; }\n  .profiles-scroll::-webkit-scrollbar { width:10px; }\n  .profiles-scroll::-webkit-scrollbar-track { background:#eeeae2; border-radius:8px; }\n  .profiles-scroll::-webkit-scrollbar-thumb { background:#9b958a; border-radius:8px; }\n  .profiles-scroll::-webkit-scrollbar-thumb:hover { background:#716b61; }\n  #profileFilter { box-sizing:border-box; width:100%; margin:8px 0; padding:9px 10px; border:1px solid #d8d2c8; border-radius:7px; font-size:14px; }\n  .details { flex:1; min-width:0; font-size:13px; line-height:1.45; }\n  .muted { color:#687582; font-size:12px; }\n  button { border:0; border-radius:6px; padding:8px 12px; cursor:pointer; font-weight:600; }\n  .primary { background:#26384a; color:white; }\n  .danger { background:#eeeae2; color:#554b40; }\n  .empty { color:#687582; font-size:13px; margin:4px 0; }\n  #status { font-size:12px; margin-left:9px; color:#526b53; }\n</style>\n</head>\n<body>\n<div id="root"></div>\n<script>\n(() => {\n  const STORAGE_KEY = \'astrodecoder_birth_profiles_v2\';\n  const LEGACY_KEY = \'astrodecoder_saved_charts_v1\';\n  const root = document.getElementById(\'root\');\n  let currentArgs = {};\n\n  function post(type, extra = {}) {\n    window.parent.postMessage({isStreamlitMessage: true, type, ...extra}, \'*\');\n  }\n  function setValue(value) {\n    post(\'streamlit:setComponentValue\', {value, dataType: \'json\'});\n  }\n  function setHeight(height) {\n    post(\'streamlit:setFrameHeight\', {height});\n  }\n  function readProfiles() {\n    try {\n      const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || \'[]\');\n      return Array.isArray(value) ? value : [];\n    } catch (e) { return []; }\n  }\n  function writeProfiles(items) {\n    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));\n  }\n  function esc(value) {\n    return String(value == null ? \'\' : value).replace(/[&<>"\']/g, ch =>\n      ({\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\',"\'":\'&#39;\'}[ch]));\n  }\n  function validProfile(p) {\n    return p && p.birth_date && p.birth_time && p.place &&\n      Number.isFinite(Number(p.latitude)) && Number.isFinite(Number(p.longitude)) && p.timezone_name;\n  }\n  function profileKey(p) {\n    return [p.name, p.gender || \'Not specified\', p.birth_date, p.birth_time, p.place, p.latitude, p.longitude, p.timezone_name].join(\'|\');\n  }\n  function showSelector() {\n    const items = readProfiles();\n    root.innerHTML = \'<div class="wrap"><div class="heading">Open a saved chart</div><div id="count" class="muted"></div><input id="profileFilter" type="search" placeholder="Search by name, date or birthplace" aria-label="Search saved charts"><div id="profiles" class="profiles-scroll"></div><div id="legacy" class="muted"></div></div>\';\n    const list = root.querySelector(\'#profiles\');\n    const legacy = root.querySelector(\'#legacy\');\n    const count = root.querySelector(\'#count\');\n    const filter = root.querySelector(\'#profileFilter\');\n    count.textContent = items.length + (items.length === 1 ? \' saved chart\' : \' saved charts\');\n    filter.hidden = items.length === 0;\n    filter.addEventListener(\'input\', () => {\n      const query = filter.value.trim().toLowerCase();\n      let visible = 0;\n      list.querySelectorAll(\'.entry\').forEach(entry => {\n        const match = !query || entry.textContent.toLowerCase().includes(query);\n        entry.hidden = !match;\n        if (match) visible += 1;\n      });\n      count.textContent = query\n        ? visible + \' of \' + items.length + \' saved charts shown\'\n        : items.length + (items.length === 1 ? \' saved chart\' : \' saved charts\');\n    });\n    if (!items.length) {\n      list.innerHTML = \'<p class="empty">No saved birth details in this browser yet. Calculate a chart, then save its birth details below the charts.</p>\';\n    } else {\n      list.innerHTML = items.map((p, i) =>\n        \'<div class="entry"><div class="details"><b>\' + esc(p.name || \'Unnamed chart\') + \'</b><br>\' +\n        esc(p.birth_date) + \' · \' + esc(p.birth_time) + \' · \' + esc(p.gender || \'Not specified\') + \'<br>\' + esc(p.place) + \'</div>\' +\n        \'<button class="primary" data-open="\' + i + \'">Open</button>\' +\n        \'<button class="danger" data-delete="\' + i + \'">Delete</button></div>\'\n      ).join(\'\');\n      list.querySelectorAll(\'[data-open]\').forEach(button => button.addEventListener(\'click\', () => {\n        const profile = readProfiles()[Number(button.dataset.open)];\n        if (validProfile(profile)) {\n          setValue({action:\'open\', profile, event_id: Date.now().toString(36) + Math.random().toString(36).slice(2)});\n        }\n      }));\n      list.querySelectorAll(\'[data-delete]\').forEach(button => button.addEventListener(\'click\', () => {\n        const next = readProfiles();\n        next.splice(Number(button.dataset.delete), 1);\n        writeProfiles(next);\n        showSelector();\n      }));\n    }\n    try {\n      const old = JSON.parse(localStorage.getItem(LEGACY_KEY) || \'[]\');\n      if (Array.isArray(old) && old.length) {\n        legacy.textContent = \'Older saved chart images cannot restore birth inputs. Recalculate each chart and save its birth details again.\';\n      }\n    } catch (e) {}\n    // Keep the component frame compact; the inner list scrolls when there are\n    // more entries than fit on screen, so no saved profile is clipped.\n    setHeight(500);\n  }\n  function showSaver(profile) {\n    if (!validProfile(profile)) {\n      root.innerHTML = \'<div class="muted">Calculate a chart to save its birth details in this browser.</div>\';\n      setHeight(42);\n      return;\n    }\n    root.innerHTML = \'<div class="wrap"><b>Save birth details in this browser</b><p class="muted" style="margin:6px 0 10px">Only the name, gender, date, time, birthplace, coordinates and timezone are saved. Charts are recalculated when you open a saved entry.</p><button id="save" class="primary">Save birth details</button><span id="status"></span></div>\';\n    root.querySelector(\'#save\').addEventListener(\'click\', () => {\n      const items = readProfiles();\n      const next = {...profile};\n      const signature = profileKey(next);\n      const existing = items.findIndex(item => profileKey(item) === signature);\n      if (existing >= 0) items.splice(existing, 1);\n      items.unshift(next);\n      try {\n        writeProfiles(items);\n        root.querySelector(\'#status\').textContent = \'Saved in this browser.\';\n      } catch (e) {\n        root.querySelector(\'#status\').textContent = \'Could not save. Browser storage may be disabled.\';\n      }\n      setHeight(105);\n    });\n    setHeight(105);\n  }\n  function render(args) {\n    currentArgs = args || {};\n    if (currentArgs.mode === \'save\') showSaver(currentArgs.current_profile);\n    else showSelector();\n  }\n\n  window.addEventListener(\'message\', event => {\n    const data = event.data || {};\n    if (data.type === \'streamlit:render\') render(data.args || {});\n  });\n  post(\'streamlit:componentReady\', {apiVersion: 1});\n  setHeight(100);\n})();\n</script>\n</body>\n</html>\n', encoding="utf-8")
 
 _saved_birth_component = components.declare_component(
-    "astrodecoder_saved_birth_details_v3",
+    "astrodecoder_saved_birth_details_v4",
     path=str(_saved_birth_component_dir),
 )
 
@@ -696,6 +696,16 @@ def _extract_birth_name(raw_text):
     return ""
 
 
+def _normalize_birth_gender(value):
+    """Normalize an explicitly supplied gender for marriage-transit target selection."""
+    normalized = str(value or "").strip().lower()
+    if normalized in {"female", "f", "woman"}:
+        return "Female"
+    if normalized in {"male", "m", "man"}:
+        return "Male"
+    return "Not specified"
+
+
 def _parse_birth_details_locally(raw_text):
     """Parse clearly labelled fields without sending the text to an AI provider."""
     text = str(raw_text or "").strip()
@@ -710,6 +720,7 @@ def _parse_birth_details_locally(raw_text):
         return match.group(1).strip() if match else ""
 
     name = _extract_birth_name(text)
+    gender = _normalize_birth_gender(field(["gender", "sex"]))
     date_value = field(["date\s+of\s+birth", "birth\s+date", "dob", "date"])
     time_value = field(["time\s+of\s+birth", "birth\s+time", "time"])
     place = field(["place\s+of\s+birth", "birthplace", "birth\s+place", "place", "location", "city"])
@@ -750,6 +761,7 @@ def _parse_birth_details_locally(raw_text):
 
     return {
         "name": name,
+        "gender": gender,
         "birth_date": _parse_birth_date_value(date_value),
         "birth_time": _parse_birth_time_value(time_value),
         "place": place,
@@ -781,7 +793,8 @@ def parse_birth_details_text(raw_text):
     prompt = "\n".join([
         "Extract birth details from the text below for a Vedic astrology chart calculator.",
         "Return exactly one JSON object and no Markdown or explanation.",
-        'Required keys: "name", "birth_date", "birth_time", "place".',
+        'Required keys: "name", "birth_date", "birth_time", "place"; optional "gender".',
+        'gender must be "Male", "Female" or "Not specified". Only identify it if explicitly stated; never infer it from the person's name.',
         'birth_date must be ISO YYYY-MM-DD. birth_time must be 24-hour HH:MM local time.',
         "Preserve the person's stated local birth time; do not convert time zones.",
         "Preserve the birthplace wording sufficiently to identify its town/city, district, state and country.",
@@ -801,6 +814,7 @@ def parse_birth_details_text(raw_text):
 
     try:
         name = str(data.get("name") or "").strip() or _extract_birth_name(raw_text)
+        gender = _normalize_birth_gender(data.get("gender"))
         birth_date = _parse_birth_date_value(data.get("birth_date"))
         birth_time = _parse_birth_time_value(data.get("birth_time"))
         place = str(data.get("place") or "").strip()
@@ -814,6 +828,7 @@ def parse_birth_details_text(raw_text):
 
     return {
         "name": name,
+        "gender": gender,
         "birth_date": birth_date,
         "birth_time": birth_time,
         "place": place,
@@ -1215,14 +1230,14 @@ def _forecast_end_date(start_date, years):
 
 
 def calculate_marriage_transit_windows(
-    natal_positions, natal_ascendant, start_date, years=5, minimum_score=3, end_date=None
+    natal_positions, natal_ascendant, start_date, years=5, minimum_score=3,
+    end_date=None, gender="Not specified",
 ):
-    """Score Saturn/Jupiter sign-based activations of four natal marriage factors.
+    """Score Saturn/Jupiter activations of D1 marriage targets.
 
-    Each transit-planet/target pair scores +2 when transiting the target's
-    natal sign, or +1 when making its Parashari whole-sign aspect to that sign.
-    The four targets are the 1st house, 7th house, 1st lord and 7th lord.
-    Venus is excluded as a transit target; its Karaka bonus remains in Dasha scoring.
+    Transit over a target's natal sign earns +2; Parashari whole-sign aspect earns +1.
+    All charts use the 1st/7th houses and their lords. Female charts also include
+    natal Venus, Jupiter and Mars as additional targets.
     """
     swe.set_sid_mode(swe.SIDM_LAHIRI)
     flags = swe.FLG_MOSEPH | swe.FLG_SIDEREAL | swe.FLG_SPEED
@@ -1248,6 +1263,15 @@ def calculate_marriage_transit_windows(
             "sign_index": int(natal_positions[seventh_lord]["sign_index"]),
         },
     ]
+    chart_gender = _normalize_birth_gender(gender)
+    if chart_gender == "Female":
+        for planet in ("Venus", "Jupiter", "Mars"):
+            if planet in natal_positions:
+                targets.append({
+                    "key": f"natal_{planet.lower()}",
+                    "label": f"natal {planet}",
+                    "sign_index": int(natal_positions[planet]["sign_index"]),
+                })
 
     transit_planets = (("Saturn", swe.SATURN), ("Jupiter", swe.JUPITER))
     # An explicit end_date enables arbitrary user-selected date ranges.
@@ -1353,6 +1377,7 @@ def calculate_marriage_transit_windows(
         "end_date": end_date,
         "years": (end_date - start_date).days / 365.25,
         "minimum_score": int(minimum_score),
+        "gender": chart_gender,
         "first_lord": first_lord,
         "seventh_lord": seventh_lord,
         "targets": targets,
@@ -1981,6 +2006,12 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
                 target_code = "L1"
             elif target.startswith("7th lord"):
                 target_code = "L7"
+            elif target == "natal Venus":
+                target_code = "NVe"
+            elif target == "natal Jupiter":
+                target_code = "NJu"
+            elif target == "natal Mars":
+                target_code = "NMa"
             else:
                 target_code = target[:3]
             transit_planet = "S" if activation.get("planet") == "Saturn" else "J"
@@ -2029,9 +2060,11 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         "Dasha active detail: M/A/P means MD/AD/PD; planet codes Su Mo Ma Me Ju Ve Sa Ra Ke.",
         "Active detail format is level+planet@natalNakshatraCode.pada>natalNakshatraLord(D1,D9).",
         "NK * means that Nakshatra lord is already active as MD/AD/PD and is not separately counted.",
-        "Transit code: S/J=Saturn/Jupiter; H1/H7=1st/7th house; L1/L7=1st/7th lord; O=occupies; A=aspects.",
+        "Transit code: S/J=Saturn/Jupiter; H1/H7=1st/7th house; L1/L7=1st/7th lord; NVe/NJu/NMa=natal Venus/Jupiter/Mars targets for female charts; O=occupies; A=aspects.",
         "Nakshatra legend: " + nakshatra_legend,
         f"Selected date range: {start_date.isoformat()} to {end_date.isoformat()}.",
+        f"Chart gender: {chart.get('gender', 'Not specified')}.",
+        "Female charts include natal Venus, Jupiter and Mars as transit targets in addition to the D1 1st/7th houses and their lords.",
         f"D1 Ascendant: {chart['ascendant']['sign']}; D9 Ascendant: {chart['d9_ascendant']['sign']}.",
         "D1 natal placements (planet:sign/whole-sign house): " + d1_placements,
         "D9 natal placements (planet:sign/whole-sign house): " + d9_placements,
@@ -2149,7 +2182,8 @@ def draw_north_indian_chart(positions, ascendant, chart_title="D1\nRASHI"):
 
 def create_pdf(name, birth_local, place, latitude, longitude,
                timezone_name, ascendant, navamsa_ascendant,
-               d1_chart_png, d9_chart_png, positions, d9_positions):
+               d1_chart_png, d9_chart_png, positions, d9_positions,
+               gender="Not specified"):
     """Create a detailed chart report with D1/D9 tables and Parashari status."""
     buffer = BytesIO()
     doc = SimpleDocTemplate(
@@ -2191,6 +2225,7 @@ def create_pdf(name, birth_local, place, latitude, longitude,
         Spacer(1, 3 * mm),
         Paragraph(
             f"<b>Name:</b> {safe_name} &nbsp;&nbsp; "
+            f"<b>Gender:</b> {escape(gender or 'Not specified')} &nbsp;&nbsp; "
             f"<b>Birth:</b> {birth_local.strftime('%d %B %Y, %H:%M %Z')} &nbsp;&nbsp; "
             f"<b>Place:</b> {safe_place}<br/>"
             f"<b>Coordinates:</b> {latitude:.5f}, {longitude:.5f} &nbsp;&nbsp; "
@@ -2378,6 +2413,7 @@ if app_page == "Stored Charts":
         profile = saved_open_event.get("profile", {})
         try:
             st.session_state["person_name_input"] = str(profile.get("name") or "")
+            st.session_state["gender_input"] = _normalize_birth_gender(profile.get("gender"))
             st.session_state["birth_date_input"] = date.fromisoformat(profile["birth_date"])
             st.session_state["birth_time_input"] = time.fromisoformat(profile["birth_time"])
             st.session_state["birthplace_query"] = str(profile.get("place") or "")
@@ -2432,6 +2468,7 @@ if parse_and_calculate:
         extracted_name = str(parsed_birth.get("name") or "").strip()
         if extracted_name:
             st.session_state["person_name_input"] = extracted_name
+        st.session_state["gender_input"] = _normalize_birth_gender(parsed_birth.get("gender"))
         st.session_state["birth_date_input"] = parsed_birth["birth_date"]
         st.session_state["birth_time_input"] = parsed_birth["birth_time"]
 
@@ -2494,6 +2531,14 @@ default_tz = "Asia/Kolkata"
 c1, c2 = st.columns(2)
 with c1:
     person_name = st.text_input("Name (optional)", key="person_name_input", placeholder="Enter name")
+    if "gender_input" not in st.session_state:
+        st.session_state["gender_input"] = "Not specified"
+    gender = st.selectbox(
+        "Gender",
+        options=["Not specified", "Male", "Female"],
+        key="gender_input",
+        help="Female marriage-transit scoring also includes natal Venus, Jupiter and Mars.",
+    )
     if "default_birth_date" not in st.session_state:
         today = date.today()
         start_year = max(1900, today.year - 70)
@@ -2593,6 +2638,7 @@ if submitted or auto_calculate_saved or auto_calculate_pasted:
         d9_positions, d9_ascendant = build_d9(positions, ascendant)
         st.session_state["chart_result"] = {
             "name": person_name,
+            "gender": _normalize_birth_gender(gender),
             "birth_local": local_birth,
             "place": place or "Not specified",
             "latitude": float(latitude),
@@ -2612,6 +2658,8 @@ if submitted or auto_calculate_saved or auto_calculate_pasted:
         st.error(f"Could not calculate the chart: {exc}")
 
 result = st.session_state.get("chart_result")
+if result and "gender" not in result:
+    result["gender"] = "Not specified"
 if result and "d9_positions" not in result:
     # Rebuild D9 if a previous D1-only result is still in this Streamlit session.
     result["d9_positions"], result["d9_ascendant"] = build_d9(
@@ -2653,6 +2701,7 @@ if result:
 
     chart_signature = json.dumps({
         "birth": result["birth_local"].isoformat(),
+        "gender": result.get("gender", "Not specified"),
         "positions": {
             name: [p["longitude"], p["house"]]
             for name, p in result["positions"].items()
@@ -2867,7 +2916,7 @@ if result:
     st.subheader("Marriage timing analysis")
     st.caption(
         "Evaluate Saturn/Jupiter transits and Vimshottari Dasha separately, or select both for independent results and AI synthesis. "
-        "Transit targets are the D1 1st/7th houses and their lords; Venus, Jupiter, Rahu and Moon receive Dasha-lord bonuses only. "
+        "Transit targets are the D1 1st/7th houses and their lords; female charts also add natal Venus, Jupiter and Mars. "
         "Dasha scoring includes D1 7th-house links, D9 1st/7th-house links and +1 bonuses for Venus, Jupiter, Rahu and Moon at each active MD/AD/PD level."
     )
     method_col1, method_col2 = st.columns(2)
@@ -2875,7 +2924,7 @@ if result:
         use_transits = st.checkbox(
             "Use Saturn/Jupiter transit scoring", value=True,
             key="marriage_use_transits",
-            help="Scores Saturn and Jupiter over/aspecting the D1 1st house, 7th house, 1st lord and 7th lord. Venus is not a transit target.",
+            help="Saturn/Jupiter over a target sign = +2; aspect = +1. All charts use D1 1st/7th houses and their lords; female charts also include natal Venus, Jupiter and Mars.",
         )
     with method_col2:
         use_dasha = st.checkbox(
@@ -2948,6 +2997,7 @@ if result:
                     transit_result = calculate_marriage_transit_windows(
                         result["positions"], result["ascendant"], transit_start,
                         minimum_score=transit_minimum, end_date=transit_end,
+                        gender=result.get("gender", "Not specified"),
                     )
                     transit_windows = transit_result["windows"]
                 else:
@@ -2980,7 +3030,8 @@ if result:
             f"{transit_result['end_date'].strftime('%d %b %Y')} · "
             f"1st lord: {transit_result['first_lord']} · "
             f"7th lord: {transit_result['seventh_lord']} · "
-            f"D1 Ascendant: {result['ascendant']['sign']}"
+            f"D1 Ascendant: {result['ascendant']['sign']} · "
+            f"Gender: {result.get('gender', 'Not specified')}"
         )
         dasha_timeline = transit_result.get("dasha_timeline")
         active_mode = transit_result.get("analysis_mode", "both")
@@ -3149,9 +3200,10 @@ if result:
 
         with st.expander("How the selected marriage-timing score is calculated"):
             st.markdown("""**1. D1 Saturn/Jupiter transit score**
-- +2 when Saturn or Jupiter occupies the same Rashi as a D1 target.
+- +2 when Saturn or Jupiter transits over the target's natal Rashi.
 - +1 when it aspects the target Rashi by Parashari Graha Drishti.
-- Targets: D1 1st house, 7th house, 1st lord and 7th lord. Venus is excluded from transit scoring.
+- Targets for all charts: D1 1st house, 7th house, 1st lord and 7th lord.
+- Female charts additionally include natal Venus, Jupiter and Mars as targets.
 
 **2. D1 7th-house score for each running Dasha lord (MD, AD and PD separately)**
 - +2 for occupying the D1 7th-house Rashi.
@@ -3180,7 +3232,7 @@ if result:
 
 **Dasha permission hierarchy:** the Mahadasha lord must first score at least 2 points. The Antardasha lord must independently reach the same threshold. If either fails, the period is blocked; a high Pratyantardasha score cannot create a marriage result. Only after both MD and AD pass is the Pratyantardasha used to refine timing. Among eligible periods, scores are ranked MD first, then AD, then PD; start date breaks a complete tie. Aggregate total is reference only.
 
-**The two methods are scored and ranked independently.** Transit window points are accumulated across the complete window and ranked only by total points descending; earlier start date breaks equal-point ties. Duration is not a separate scoring or ranking factor. Dasha ranking uses D1/D9 links for active MD/AD/PD lords, natal Nakshatra-lord links and Venus/Jupiter/Rahu/Moon Dasha bonuses, prioritised MD > AD > PD. When both methods are selected, Groq reviews the two separate datasets, compares their timing qualitatively, and provides independent findings plus an overall synthesis. No cross-method score or tie-breaker is used.
+**The two methods are scored and ranked independently.** Transit window points are accumulated across the complete window: +2 for Saturn/Jupiter transiting over a target and +1 for aspecting a target. All charts use the D1 1st/7th houses and their lords; female charts additionally use natal Venus, Jupiter and Mars. Windows are ranked only by total points descending; earlier start date breaks equal-point ties. Dasha ranking uses D1/D9 links for active MD/AD/PD lords, natal Nakshatra-lord links and Venus/Jupiter/Rahu/Moon Dasha bonuses, prioritised MD > AD > PD. When both methods are selected, Groq reviews the two separate datasets, compares their timing qualitatively, and provides independent findings plus an overall synthesis. No cross-method score or tie-breaker is used.
 """)
         st.warning(
             "This is a rule-based astrological screening score, not a statistical probability or a guarantee "
@@ -3238,7 +3290,8 @@ if result:
         result["latitude"], result["longitude"], result["timezone_name"],
         result["ascendant"], result["d9_ascendant"],
         d1_chart_png, d9_chart_png,
-        result["positions"], result["d9_positions"]
+        result["positions"], result["d9_positions"],
+        gender=result.get("gender", "Not specified"),
     )
     st.download_button(
         "Download D1 + D9 PDF report", data=pdf,
@@ -3256,6 +3309,7 @@ if result:
         "latitude": float(result["latitude"]),
         "longitude": float(result["longitude"]),
         "timezone_name": result["timezone_name"],
+        "gender": result.get("gender", "Not specified"),
     }
     _saved_birth_component(
         mode="save", current_profile=birth_profile,
