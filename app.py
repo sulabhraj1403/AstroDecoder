@@ -1754,6 +1754,14 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
     nakshatra_legend = ",".join(
         f"N{i + 1:02d}={name}" for i, name in enumerate(NAKSHATRAS)
     )
+    d1_placements = ";".join(
+        f"{pcode(planet)}:{str(data.get('sign', '?'))[:3]}H{data.get('house', '?')}"
+        for planet, data in chart["positions"].items()
+    )
+    d9_placements = ";".join(
+        f"{pcode(planet)}:{str(data.get('sign', '?'))[:3]}H{data.get('house', '?')}"
+        for planet, data in chart["d9_positions"].items()
+    )
     prompt = "\n".join([
         "AstroDecoder Vedic marriage timing analysis. Do not recalculate astronomy or scores.",
         "You are given TWO INDEPENDENT analyses: a Dasha dataset and a Saturn/Jupiter transit dataset.",
@@ -1772,6 +1780,8 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         "Nakshatra legend: " + nakshatra_legend,
         f"Selected date range: {start_date.isoformat()} to {end_date.isoformat()}.",
         f"D1 Ascendant: {chart['ascendant']['sign']}; D9 Ascendant: {chart['d9_ascendant']['sign']}.",
+        "D1 natal placements (planet:sign/whole-sign house): " + d1_placements,
+        "D9 natal placements (planet:sign/whole-sign house): " + d9_placements,
         f"DASHA DATASET: {len(dasha_lines)} periods, already sorted by Dasha score descending, date ascending.",
         "\n".join(dasha_lines),
         f"TRANSIT DATASET: {len(transit_lines)} windows, already sorted by transit score descending, date ascending.",
@@ -2544,7 +2554,6 @@ if result:
             f"7th lord: {transit_result['seventh_lord']} · "
             f"D1 Ascendant: {result['ascendant']['sign']}"
         )
-        transit_windows = transit_result["windows"]
         dasha_timeline = transit_result.get("dasha_timeline")
         active_mode = transit_result.get("analysis_mode", "both")
         dasha_periods = transit_result.get("scored_dasha_periods", [])
