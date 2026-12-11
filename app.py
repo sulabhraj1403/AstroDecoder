@@ -2498,6 +2498,12 @@ if result:
         st.session_state.pop("single_planet_prediction_error", None)
         st.session_state.pop("marriage_transit_result", None)
         st.session_state.pop("marriage_ai_window_result", None)
+        st.session_state["vim_sequence_level"] = "md"
+        st.session_state.pop("vim_sequence_selected_md", None)
+        st.session_state.pop("vim_sequence_selected_ad", None)
+        st.session_state.pop("vim_sequence_md_table", None)
+        st.session_state.pop("vim_sequence_ad_table", None)
+        st.session_state.pop("vim_sequence_pd_table", None)
         st.session_state["planet_prediction_chart_signature"] = chart_signature
 
     st.divider()
