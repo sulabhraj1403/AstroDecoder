@@ -2016,8 +2016,14 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         return target
 
     role_codes = {"Mahadasha": "M", "Antardasha": "A", "Pratyantardasha": "P"}
+    # Both source lists are already sorted best-first by the app's own scoring.
+    # Keep only the ten highest-ranked rows from each table for Groq.
+    source_dasha_count = len(dasha_periods)
+    source_transit_count = len(transit_windows)
+    selected_dasha = list(dasha_periods[:10])
+    selected_transits = list(transit_windows[:10])
     original_dasha_rank = {id(item): rank for rank, item in enumerate(dasha_periods, start=1)}
-    chronological_dasha = sorted(dasha_periods, key=dt_start)
+    chronological_dasha = sorted(selected_dasha, key=dt_start)
     dasha_ids = {}
     dasha_lines = []
     lord_profiles = {}
@@ -2144,7 +2150,7 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
             f"{clean(item.get('antardasha'))}:"
             f"{'MD' if not item.get('mahadasha_allows_marriage') else 'AD'}"
             for item in blocked
-        ) or "no-blocked-row"
+        ) or "NOT_SENT: intervening Dasha rows are outside the top-10 selection; gate status unknown"
         gap_lines.append(
             f"{previous['id']}->{following['id']}|{gap_days}d|"
             f"{previous['end']:%d-%m-%Y}..{following['start']:%d-%m-%Y}|"
@@ -2153,7 +2159,7 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
 
     original_transit_rank = {id(item): rank for rank, item in enumerate(transit_windows, start=1)}
     chronological_transits = sorted(
-        transit_windows, key=lambda item: item.get("start_date", date.min)
+        selected_transits, key=lambda item: item.get("start_date", date.min)
     )
     transit_ids = {}
     transit_lines = []
@@ -2290,16 +2296,16 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         "LORD PROFILES (D1/D9 links, scores, natal Nakshatra/pada/lord; V/J/R/M=bonus):",
         "\n".join(profile_lines) if profile_lines else "None.",
         "",
-        f"EVERY DASHA ROW ({len(dasha_lines)}; {eligible_count} eligible D; {blocked_count} blocked X), chronological: ID|originalRank|dates|MD/AD/PD|gate|MD/AD/PD priority|total.",
+        f"TOP DASHA ROWS: sent {len(dasha_lines)} of {source_dasha_count} (best 10 by original app rank; {eligible_count} eligible D; {blocked_count} blocked X), then chronological: ID|rank|dates|MD/AD/PD|gate|MD/AD/PD priority|total.",
         "\n".join(dasha_lines) if dasha_lines else "None.",
         "",
         "ELIGIBLE EPISODES:",
         "\n".join(episode_lines) if episode_lines else "None.",
         "",
-        "ALL GAPS (intervening days and blocked MD/AD rows):",
+        "GAPS BETWEEN THE SELECTED TOP-10 ROWS (only selected blocked rows are shown; omitted intervals are unknown):",
         "\n".join(gap_lines) if gap_lines else "No separate eligible episodes.",
         "",
-        "EVERY SATURN/JUPITER TRANSIT ROW (chronological; O=occupation, A=aspect; Rx=retrograde):",
+        f"TOP SATURN/JUPITER TRANSIT ROWS: sent {len(transit_lines)} of {source_transit_count} (best 10 by original transit score rank), then chronological; O=occupation, A=aspect; Rx=retrograde:",
         "\n".join(transit_lines) if transit_lines else "None.",
         "",
         "EPISODE / TRANSIT CROSS-CHECK (exact overlap or nearest three separations):",
@@ -2311,7 +2317,7 @@ def build_ai_marriage_window_prompt(chart, dasha_periods, transit_windows, start
         "FACTORS REPEATED ACROSS ELIGIBLE EPISODES:",
         "\n".join(recurring_dasha_lines) if recurring_dasha_lines else "None.",
         "",
-        "ANALYSE: (1) strongest narrow window with Dasha/transit IDs; exact overlap vs near-support. (2) compare separate episodes for recurring MD/AD, Nakshatra lords, D1 7H, D9 1H/7H links and repeated Saturn/Jupiter targets. (3) Group episodes into a wider phase only if upper-level permission or multiple independent factors recur; label WITH GAPS, list every sub-window and exact gap/blocker. (4) Never bridge on proximity or PD alone; blocked MD is a major break, failed AD is not marriage-permissive. (5) Explain MD/AD/PD hierarchy and transit support separately; do not force convergence. (6) Give a compact chronological table covering all eligible episodes and all gaps. (7) End with best narrow window, any recurring phase with gaps, and unsupported intervals. Cite IDs/dates. No extrapolation or invented events.",
+        "ANALYSE ONLY THESE TOP-10 SAMPLES. The source tables are score-ranked; unselected rows are intentionally absent. A date gap between selected Dasha rows is NOT proof that the omitted interval was blocked or favourable. State that its Dasha gate is unassessed. (1) Strongest narrow window with Dasha/transit IDs; exact overlap vs near-support. (2) Compare selected episodes for recurring MD/AD, Nakshatra lords, D1 7H, D9 1H/7H links and repeated Saturn/Jupiter targets. (3) Group episodes into a wider phase only if upper-level permission or multiple independent factors recur; label WITH GAPS and list exact selected sub-windows. (4) Never bridge on proximity or PD alone; blocked MD is a major break, failed AD is not marriage-permissive. (5) Explain MD/AD/PD hierarchy and transit support separately; do not force convergence. (6) Give a compact chronological table covering all selected eligible episodes and all gaps, marking unassessed gaps. (7) End with best narrow window, any recurring phase with gaps, and unsupported or unassessed intervals. Cite IDs/dates. No extrapolation or invented events.",
     ])
 
     # Keep ample room below Groq's 8,000 TPM ceiling for completion and tokenization variance.
